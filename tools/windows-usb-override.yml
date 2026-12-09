@@ -1,0 +1,9 @@
+# Geeft de UC100 (CH340 USB-serieel, 1a86:7523) door aan de Omarchy Windows-VM.
+services:
+  windows:
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+      - /dev/bus/usb
+    environment:
+      ARGUMENTS: "-rtc base=localtime,clock=host,driftfix=slew -device usb-host,vendorid=0x1a86,productid=0x7523"

@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "The Things Network",
+        "description": "Connects to TTN MQTT and creates a sensor for every field of the decoded payload (payload formatter in TTN required).",
+        "data": {
+          "host": "TTN cluster (MQTT host)",
+          "app_id": "Application ID",
+          "api_key": "API key (right: Read application traffic)",
+          "timeout_hours": "Unavailable after (hours without uplink)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach TTN MQTT broker",
+      "invalid_auth": "Application ID or API key rejected"
+    },
+    "abort": {
+      "already_configured": "This TTN application is already configured"
+    }
+  }
+}
