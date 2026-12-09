@@ -9,6 +9,7 @@ Voorbeelden:
   python3 tools/uc100_downlinks.py --slave 5 --full     # plus interval, RS485 en Modbus-timing
   python3 tools/uc100_downlinks.py --test               # 1 proefkanaal (32) om de bytevolgorde te checken
   python3 tools/uc100_downlinks.py --delete-test        # proefkanaal 32 weer verwijderen
+  python3 tools/uc100_downlinks.py --slave 1 --full --names --delete 32   # alles in één keer
 
 Plak de hex per regel in TTN: device → Messaging → Downlink, FPort 85, "Push to downlink queue".
 Het laatste bericht bevat ff28ff: de UC100 stuurt daarna meteen een uplink, zodat je het resultaat ziet.
@@ -26,20 +27,22 @@ MAX_BYTES = 51  # handleiding: max 53 bytes per downlink bij lage RX2-datarate; 
 HOLD16_AB = 0x0E
 HOLD32_ABCD = 0x10
 
-# (ToolBox-kanaal, Modbus-adres (0-based), aantal registers)
+# (ToolBox-kanaal, Modbus-adres (0-based), aantal registers, naam in ToolBox)
 CHANNELS = [
-    (1, 4, 1),     # valve_status
-    (2, 5, 1),     # outlook_status
-    (3, 6, 1),     # valve_temperature
-    (4, 8, 1),     # valve_error
-    (5, 128, 1),   # valve_hours_unused
-    (6, 290, 2),   # duty_flush_last (INT32)
-    (7, 292, 1), (8, 293, 1), (9, 294, 1), (10, 295, 1), (11, 296, 1), (12, 297, 1),  # flush per tappunt
-    (13, 280, 1),  # duty_flush_type
-    (14, 155, 1),  # hours_since_disinfection
-    (15, 156, 2),  # disinfection_last (INT32)
-    (16, 159, 1),  # disinfection_result
-    (17, 133, 1), (18, 134, 1), (19, 135, 1), (20, 136, 1), (21, 137, 1), (22, 138, 1),  # uren ongebruikt
+    (1, 4, 1, "valve_status"),
+    (2, 5, 1, "outlook_status"),
+    (3, 6, 1, "valve_temp"),
+    (4, 8, 1, "valve_error"),
+    (5, 128, 1, "hours_unused"),
+    (6, 290, 2, "flush_last"),        # INT32
+    (7, 292, 1, "flush_out1"), (8, 293, 1, "flush_out2"), (9, 294, 1, "flush_out3"),
+    (10, 295, 1, "flush_out4"), (11, 296, 1, "flush_out5"), (12, 297, 1, "flush_out6"),
+    (13, 280, 1, "flush_type"),
+    (14, 155, 1, "hours_disinf"),
+    (15, 156, 2, "disinf_last"),      # INT32
+    (16, 159, 1, "disinf_result"),
+    (17, 133, 1, "unused_out1"), (18, 134, 1, "unused_out2"), (19, 135, 1, "unused_out3"),
+    (20, 136, 1, "unused_out4"), (21, 137, 1, "unused_out5"), (22, 138, 1, "unused_out6"),
 ]
 
 
@@ -47,6 +50,11 @@ def channel_cmd(ch: int, slave: int, address: int, registers: int) -> bytes:
     """ff ef 01 + kanaal + slave + adres (2B, little endian) + datatype + aantal/sign."""
     dtype = HOLD32_ABCD if registers == 2 else HOLD16_AB
     return bytes([0xFF, 0xEF, 0x01, ch, slave]) + struct.pack("<H", address) + bytes([dtype, registers & 0x0F])
+
+
+def name_cmd(ch: int, name: str) -> bytes:
+    raw = name.encode("ascii")[:16]
+    return bytes([0xFF, 0xEF, 0x02, ch, len(raw)]) + raw
 
 
 def delete_cmd(ch: int) -> bytes:
@@ -90,6 +98,9 @@ def main() -> None:
     p.add_argument("--interval", type=int, default=1800, help="rapportage-interval in s (met --full), standaard 1800")
     p.add_argument("--test", action="store_true", help="alleen proefkanaal 32 (slave 1, adres 0x0102 = 258)")
     p.add_argument("--delete-test", action="store_true", help="proefkanaal 32 verwijderen")
+    p.add_argument("--names", action="store_true", help="ook de kanaalnamen zetten (zichtbaar in ToolBox)")
+    p.add_argument("--delete", type=int, action="append", default=[], metavar="KANAAL",
+                   help="dit kanaal eerst verwijderen (mag vaker)")
     a = p.parse_args()
 
     cmds: list[bytes] = []
@@ -100,9 +111,12 @@ def main() -> None:
     else:
         if a.slave is None or not 1 <= a.slave <= 31:
             p.error("--slave 1..31 is verplicht (adres van de Rada-dipswitch)")
+        cmds += [delete_cmd(ch) for ch in a.delete]
         if a.full:
             cmds += [interval_cmd(a.interval), serial_cmd(), modbus_cmd()]
-        cmds += [channel_cmd(ch, a.slave, addr, n) for ch, addr, n in CHANNELS]
+        cmds += [channel_cmd(ch, a.slave, addr, n) for ch, addr, n, _ in CHANNELS]
+        if a.names:
+            cmds += [name_cmd(ch, name) for ch, _, _, name in CHANNELS]
     cmds.append(REPORT_NOW)
 
     msgs = pack(cmds)

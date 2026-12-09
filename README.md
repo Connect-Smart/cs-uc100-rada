@@ -71,6 +71,7 @@ Handig als de Rada een ander Modbus-adres heeft dan 1: geef het adres van de dip
 ```bash
 python3 tools/uc100_downlinks.py --slave 5          # alleen de 22 kanalen, slave-adres 5
 python3 tools/uc100_downlinks.py --slave 5 --full   # plus interval 1800 s, 9600 8N1, 50/500 ms, 3 retries, bridge uit
+python3 tools/uc100_downlinks.py --slave 5 --full --names   # plus kanaalnamen (zichtbaar in ToolBox)
 ```
 
 Verstuur de hex-regels in volgorde via TTN: device → Messaging → Schedule downlink, FPort 85, Bytes, **Push to downlink queue**.
@@ -78,7 +79,8 @@ Het laatste bericht vraagt direct een uplink op (`ff28ff`), zodat je in HA metee
 
 Let op:
 - Max. 51 bytes per downlink, daarom 5 berichten voor alle kanalen. Is het TTN-device Class A, dan gaat er maar één downlink mee na elke uplink.
-- De bytevolgorde van het Modbus-adres (little endian) is afgeleid uit de handleiding; controleer het eerst met `--test` (proefkanaal 32, adres 258) en kijk in de ToolBox wat er staat. Verwijderen: `--delete-test`.
+- Getest op 9-12-2026 met UC100 firmware 01.01 (TTN-device staat als Class C, downlinks gaan direct): adres-bytevolgorde (little endian) klopt, alle 22 kanalen + namen + interval kwamen aan, daarna 22 leesfouten zonder Rada (zoals verwacht).
+- Proefkanaal: `--test` (kanaal 32, adres 258), verwijderen met `--delete-test`.
 
 ## 3. TTN
 
