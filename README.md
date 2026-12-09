@@ -2,8 +2,8 @@
 
 Inhoud:
 - `ttn-decoder.js`: payload formatter voor TTN (Uplink, type "Custom Javascript formatter")
-- `custom_components/ttn_autosensors/`: HA-integratie die zelf sensoren aanmaakt op basis van wat binnenkomt
-- `tests/`: tests van de HA-integratie (`pip install -r requirements_test.txt && pytest`)
+- `*.py`, `manifest.json`, `translations/`: HA-integratie `ttn_autosensors` (in de root, net als cs-ha-wt101) die zelf sensoren aanmaakt op basis van wat binnenkomt
+- `tests/`: tests van de HA-integratie (`pip install -r requirements_test.txt && pytest tests`)
 - `tools/windows-usb-override.yml`: USB-doorgifte van de UC100 naar de Omarchy Windows-VM (voor de ToolBox)
 - dit bestand: UC100-instellingen, bedrading en checklist
 
@@ -72,8 +72,13 @@ Kanalen 17-22 zijn optioneel. Laat ze weg als de airtime te hoog wordt (zie §5)
 ## 4. Home Assistant
 
 1. Installeren, kies één van beide:
+   - **Git (aanbevolen):**
+     ```bash
+     cd /config/custom_components
+     git clone https://github.com/Connect-Smart/cs-uc100-rada.git
+     ```
+     Bijwerken: `cd /config/custom_components/cs-uc100-rada && git pull`, daarna HA herstarten.
    - **HACS:** HACS → ⋮ → Custom repositories → `https://github.com/Connect-Smart/cs-uc100-rada`, type *Integration*. Zoek daarna "TTN LoRaWAN auto-sensoren" en download.
-   - **Handmatig:** kopieer `custom_components/ttn_autosensors` naar `/config/custom_components/`.
 
    Herstart daarna HA.
 2. Instellingen → Apparaten & diensten → Integratie toevoegen → **TTN LoRaWAN auto-sensoren**.
