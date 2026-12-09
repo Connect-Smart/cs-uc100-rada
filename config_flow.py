@@ -8,11 +8,23 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .const import (
     CONF_API_KEY,
     CONF_APP_ID,
+    CONF_DEVICES,
     CONF_HOST,
     CONF_TIMEOUT_HOURS,
     DEFAULT_HOST,
@@ -54,6 +66,11 @@ def test_connection(host: str, app_id: str, api_key: str) -> str | None:
 class TTNAutoSensorsConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return TTNAutoSensorsOptionsFlow()
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -80,3 +97,31 @@ class TTNAutoSensorsConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+
+
+class TTNAutoSensorsOptionsFlow(OptionsFlow):
+    """Devicefilter: welke TTN-devices krijgen entiteiten (leeg = alle)."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            devices = sorted({d.strip() for d in user_input.get(CONF_DEVICES, []) if d.strip()})
+            return self.async_create_entry(data={**self.config_entry.options, CONF_DEVICES: devices})
+
+        current = list(self.config_entry.options.get(CONF_DEVICES) or [])
+        hub = getattr(self.config_entry, "runtime_data", None)
+        known = set(current)
+        if hub is not None:
+            known |= hub.seen | set(hub.devices)
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_DEVICES, default=current): SelectSelector(
+                    SelectSelectorConfig(
+                        options=sorted(known),
+                        multiple=True,
+                        custom_value=True,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)

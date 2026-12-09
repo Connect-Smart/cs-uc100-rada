@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_API_KEY,
     CONF_APP_ID,
+    CONF_DEVICES,
     CONF_HOST,
     CONF_TIMEOUT_HOURS,
     DEFAULT_PORT,
@@ -91,6 +92,9 @@ class TTNHub:
             hours=entry.data.get(CONF_TIMEOUT_HOURS, DEFAULT_TIMEOUT_HOURS)
         )
         self.devices: dict[str, dict[str, Any]] = {}
+        # alle device_ids die ooit in deze applicatie gezien zijn (voor het optiesscherm)
+        self.seen: set[str] = set()
+        self.allowed: set[str] = set(entry.options.get(CONF_DEVICES) or [])
         self.connected = False
         self._client: mqtt.Client | None = None
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
@@ -101,6 +105,9 @@ class TTNHub:
         stored = await self._store.async_load()
         if stored:
             self.devices = stored.get("devices", {})
+            self.seen = set(stored.get("seen", [])) | set(self.devices)
+        # devices die buiten het filter vallen niet meer bijhouden
+        self.devices = {k: v for k, v in self.devices.items() if self.wants(k)}
 
         data = self.entry.data
         self._client = await self.hass.async_add_executor_job(
@@ -167,6 +174,11 @@ class TTNHub:
         if parsed is None:
             return
         device_id, fields, info = parsed
+        if device_id not in self.seen:
+            self.seen.add(device_id)
+            self._store.async_delay_save(self._data_to_save, 30)
+        if not self.wants(device_id):
+            return
 
         dev = self.devices.setdefault(device_id, {"fields": {}, "info": {}})
         dev["info"].update({k: v for k, v in info.items() if v})
@@ -191,10 +203,15 @@ class TTNHub:
             )
 
     @callback
+    def wants(self, device_id: str) -> bool:
+        """True als dit device entiteiten mag krijgen (filter leeg = alles)."""
+        return not self.allowed or device_id in self.allowed
+
+    @callback
     def is_fresh(self, device_id: str) -> bool:
         last = self.devices.get(device_id, {}).get("last_seen")
         parsed = dt_util.parse_datetime(last) if last else None
         return bool(parsed and dt_util.utcnow() - parsed < self.timeout)
 
     def _data_to_save(self) -> dict[str, Any]:
-        return {"devices": self.devices}
+        return {"devices": self.devices, "seen": sorted(self.seen)}

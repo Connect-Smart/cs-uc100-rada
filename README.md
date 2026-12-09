@@ -83,6 +83,8 @@ Kanalen 17-22 zijn optioneel. Laat ze weg als de airtime te hoog wordt (zie §5)
    Herstart daarna HA.
 2. Instellingen → Apparaten & diensten → Integratie toevoegen → **TTN LoRaWAN auto-sensoren**.
    Vul in: cluster `eu1.cloud.thethings.network`, Application ID, API key.
+   **Devicefilter:** staan er meer devices in de TTN-applicatie (bijv. radiatorknoppen die al via een andere integratie lopen)?
+   Integratie → ⚙ Configureren → kies alleen het Rada-device (bijv. `rada-modbus`). Andere devices worden dan uit deze integratie verwijderd.
 3. Na het eerste bericht maakt HA per veld een entiteit aan, gegroepeerd per TTN-device.
    Nieuwe velden in de decoder worden vanzelf nieuwe entiteiten.
    Waarden blijven bewaard bij een herstart. Na 3 uur zonder bericht worden ze "niet beschikbaar".

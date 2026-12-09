@@ -19,5 +19,16 @@
     "abort": {
       "already_configured": "Deze TTN-applicatie is al ingesteld"
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Devicefilter",
+        "description": "Kies welke TTN-devices entiteiten krijgen. Leeg = alle devices van deze applicatie. Devices die je weghaalt worden uit HA verwijderd.",
+        "data": {
+          "devices": "Alleen deze devices (TTN device ID)"
+        }
+      }
+    }
   }
 }

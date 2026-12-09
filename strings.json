@@ -19,5 +19,16 @@
     "abort": {
       "already_configured": "This TTN application is already configured"
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Device filter",
+        "description": "Choose which TTN devices get entities. Empty = all devices of this application. Devices you remove are deleted from HA.",
+        "data": {
+          "devices": "Only these devices (TTN device ID)"
+        }
+      }
+    }
   }
 }

@@ -19,9 +19,9 @@ DECODED = json.loads((Path(__file__).parent / "decoded.json").read_text())
 DATA = {"host": "eu1.cloud.thethings.network", "app_id": "klant-legionella", "api_key": "NNSXS.TEST", "timeout_hours": 3}
 
 
-def uplink(decoded):
+def uplink(decoded, device_id="uc100-rada"):
     return {
-        "end_device_ids": {"device_id": "uc100-rada", "dev_eui": "24E124000000AAAA"},
+        "end_device_ids": {"device_id": device_id, "dev_eui": "24E124000000AAAA"},
         "uplink_message": {
             "f_cnt": 12,
             "decoded_payload": decoded,
@@ -109,3 +109,44 @@ async def test_config_flow(hass):
         r3 = await hass.config_entries.flow.async_configure(result["flow_id"], DATA)
         await hass.async_block_till_done()
     assert r3["type"] == "create_entry" and r3["title"] == "TTN klant-legionella"
+
+
+async def test_device_filter(hass):
+    from homeassistant.helpers import device_registry as dr
+
+    def knop(devreg):
+        found = devreg.async_get_devices(identifiers={(DOMAIN, "klant-legionella_knop-1")})
+        return found[0] if found else None
+
+    entry = await setup(hass)
+    hub = entry.runtime_data
+    hub.async_handle_uplink(uplink(DECODED))
+    hub.async_handle_uplink(uplink({"temperature": 21.5, "battery": 90}, "knop-1"))
+    await hass.async_block_till_done()
+    devreg = dr.async_get(hass)
+    assert knop(devreg)
+    assert hass.states.get("sensor.knop_1_temperature")
+
+    # optiesscherm toont beide gezien devices
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["type"] == "form"
+    options = flow["data_schema"].schema["devices"].config["options"]
+    assert options == ["knop-1", "uc100-rada"]
+
+    with patch.object(HUB, "build_client", return_value=MagicMock()):
+        done = await hass.config_entries.options.async_configure(flow["flow_id"], {"devices": ["uc100-rada"]})
+        await hass.async_block_till_done()
+    assert done["type"] == "create_entry"
+    assert entry.options["devices"] == ["uc100-rada"]
+
+    # knop-1 is weg uit HA (device + entiteiten), Rada blijft
+    hub = entry.runtime_data
+    assert knop(devreg) is None
+    assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, "klant-legionella_knop-1_temperature") is None
+    assert hass.states.get("sensor.uc100_rada_watertemperatuur").state == "38.3"
+
+    # nieuw bericht van knop-1 maakt niets meer aan, maar blijft wel 'gezien'
+    hub.async_handle_uplink(uplink({"temperature": 22.0, "battery": 89}, "knop-1"))
+    await hass.async_block_till_done()
+    assert knop(devreg) is None
+    assert "knop-1" in hub.seen and "knop-1" not in hub.devices
