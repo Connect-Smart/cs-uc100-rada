@@ -4,6 +4,7 @@ Inhoud:
 - `ttn-decoder.js`: payload formatter voor TTN (Uplink, type "Custom Javascript formatter")
 - `*.py`, `manifest.json`, `translations/`: HA-integratie `ttn_autosensors` (in de root, net als cs-ha-wt101) die zelf sensoren aanmaakt op basis van wat binnenkomt
 - `tests/`: tests van de HA-integratie (`pip install -r requirements_test.txt && pytest tests`)
+- `tools/uc100_downlinks.py`: downlinks om de UC100-kanalen op afstand in te stellen (zie §2a)
 - `tools/windows-usb-override.yml`: USB-doorgifte van de UC100 naar de Omarchy Windows-VM (voor de ToolBox)
 - dit bestand: UC100-instellingen, bedrading en checklist
 
@@ -61,6 +62,23 @@ Kanalen 17-22 zijn optioneel. Laat ze weg als de airtime te hoog wordt (zie §5)
    - Spoelen (duty flush) staat **standaard UIT**. Het staat aan als `flush_type` (reg 280) 1 of 2 is en de tappunten per stuk zijn ingeschakeld.
    - Controleer ook of de klok van de Rada goed staat. De spoeltijd hangt ervan af en de klok verspringt niet mee met zomer/wintertijd.
 6. Er mag maar één Modbus-master op de NET-poort. Voor de Rada Configuration Tool (laptop) moet de UC100 eraf.
+
+## 2a. Op afstand instellen via downlinks (zonder laptop)
+
+De UC100 kan via downlinks (fPort 85) worden ingesteld: interval, RS485, Modbus-timing en de kanalen.
+Handig als de Rada een ander Modbus-adres heeft dan 1: geef het adres van de dipswitch door, dan zet je vanaf kantoor alle kanalen om.
+
+```bash
+python3 tools/uc100_downlinks.py --slave 5          # alleen de 22 kanalen, slave-adres 5
+python3 tools/uc100_downlinks.py --slave 5 --full   # plus interval 1800 s, 9600 8N1, 50/500 ms, 3 retries, bridge uit
+```
+
+Verstuur de hex-regels in volgorde via TTN: device → Messaging → Schedule downlink, FPort 85, Bytes, **Push to downlink queue**.
+Het laatste bericht vraagt direct een uplink op (`ff28ff`), zodat je in HA meteen ziet of het werkt.
+
+Let op:
+- Max. 51 bytes per downlink, daarom 5 berichten voor alle kanalen. Is het TTN-device Class A, dan gaat er maar één downlink mee na elke uplink.
+- De bytevolgorde van het Modbus-adres (little endian) is afgeleid uit de handleiding; controleer het eerst met `--test` (proefkanaal 32, adres 258) en kijk in de ToolBox wat er staat. Verwijderen: `--delete-test`.
 
 ## 3. TTN
 
