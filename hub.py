@@ -164,9 +164,9 @@ class TTNHub:
         self._client: mqtt.Client | None = None
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._unsub_timer = None
-        # wordt gezet door __init__ (FlushManager); los te testen zonder
-        self.flush = None
-        self.stored_flush: dict[str, Any] = {}
+        # wordt gezet door __init__ (DisinfectionManager); los te testen zonder
+        self.disinfect = None
+        self.stored_jobs: dict[str, Any] = {}
 
     # ---------- lifecycle ----------
     async def async_start(self) -> None:
@@ -174,7 +174,7 @@ class TTNHub:
         if stored:
             self.devices = stored.get("devices", {})
             self.seen = set(stored.get("seen", [])) | {base_device_id(d) for d in self.devices}
-            self.stored_flush = stored.get("flush", {})
+            self.stored_jobs = stored.get("disinfect", {})
         # devices die buiten het filter vallen niet meer bijhouden
         self.devices = {k: v for k, v in self.devices.items() if self.wants(k)}
         # eerst de UC100's, dan de boxen (via_device moet al bestaan)
@@ -254,10 +254,10 @@ class TTNHub:
         if not self.wants(device_id):
             return
 
-        # antwoord van een Rada op een schrijfopdracht: geen entiteiten, naar de spoelmodule
+        # antwoord van een Rada op een pass-through-opdracht: geen entiteiten, naar de desinfectiemodule
         if f_port == PASSTHROUGH_PORT:
-            if self.flush is not None:
-                self.flush.handle_response(device_id, payload)
+            if self.disinfect is not None:
+                self.disinfect.handle_response(device_id, payload)
             return
 
         now = dt_util.utcnow().isoformat()
@@ -272,8 +272,8 @@ class TTNHub:
                 "box": box,
             }
             self._update_device(box_device_id(device_id, box), box_fields, box_info, now)
-        if self.flush is not None and boxes:
-            self.flush.handle_box_update(device_id, sorted(boxes))
+        if self.disinfect is not None and boxes:
+            self.disinfect.handle_box_update(device_id, sorted(boxes))
         self._store.async_delay_save(self._data_to_save, 30)
 
     @callback
@@ -354,8 +354,8 @@ class TTNHub:
 
     def _data_to_save(self) -> dict[str, Any]:
         data = {"devices": self.devices, "seen": sorted(self.seen)}
-        if self.flush is not None:
-            data["flush"] = self.flush.jobs
+        if self.disinfect is not None:
+            data["disinfect"] = self.disinfect.jobs
         return data
 
     @callback

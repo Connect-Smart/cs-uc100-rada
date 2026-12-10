@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from datetime import datetime, timedelta
 import importlib
@@ -25,9 +26,6 @@ RADA = importlib.import_module(f"{PKG}.rada")
 
 DECODED = json.loads((Path(__file__).parent / "decoded.json").read_text())
 DATA = {"host": "eu1.cloud.thethings.network", "app_id": "klant-legionella", "api_key": "NNSXS.TEST", "timeout_hours": 3}
-LOCK = "lock.badkamer_1"
-DOOR = "binary_sensor.deur_badkamer_1"
-OPTIONS = {"box_1_safety": [LOCK, DOOR], "flush_minutes": 15, "lead_minutes": 2, "setpoint": 38.0}
 
 
 def uplink(decoded, device_id="uc100-rada", f_port=85, payload=b""):
@@ -92,9 +90,9 @@ async def test_box_devices(hass):
     assert states["binary_sensor.rada_box_3_modbus_verbinding"].state == "off"
     assert states["sensor.uc100_rada_modbus_leesfouten"].state == "1"
     assert states["sensor.uc100_rada_rssi"].state == "-90"
-    assert "button.rada_box_1_spoelbeurt_starten" in states
-    assert "button.rada_box_1_spoelbeurt_stoppen" in states
-    assert "button.uc100_rada_spoelbeurt_starten" not in states
+    assert "button.rada_box_1_desinfectie_starten" in states
+    assert "button.rada_box_1_desinfectie_afbreken" in states
+    assert "button.uc100_rada_desinfectie_starten" not in states
 
     # herstart: alles komt terug uit opslag
     n = len(hass.states.async_all())
@@ -107,145 +105,203 @@ async def test_box_devices(hass):
     assert len([s for s in hass.states.async_all() if s.state != STATE_UNAVAILABLE]) == n
 
 
-async def test_flush_full_cycle(hass, freezer):
+
+
+# ---------- thermische desinfectie ----------
+def frame(body: bytes) -> bytes:
+    return body + RADA.crc16(body).to_bytes(2, "little")
+
+
+def rada_reply(request: bytes, *, exc: int | None = None, regs: list[int] | None = None) -> bytes:
+    """Antwoord zoals een Rada het via pass-through terugstuurt."""
+    slave, fc = request[0], request[1]
+    if exc is not None:
+        return frame(bytes([slave, fc | 0x80, exc]))
+    if fc == 0x03:
+        return frame(bytes([slave, 3, 2 * len(regs)]) + b"".join(r.to_bytes(2, "big") for r in regs))
+    return frame(request[:6])  # FC06: echo, FC16: slave fc adres aantal
+
+
+def auto_reply(hass, entry, client, answer):
+    """Laat de 'Rada' antwoorden op elke pass-through-downlink: answer(request) -> bytes | None."""
+    def publish(topic, message, qos=0):
+        d = json.loads(message)["downlinks"][0]
+        if d["f_port"] == 10:
+            reply = answer(base64.b64decode(d["frm_payload"]))
+            if reply is not None:
+                hass.loop.call_soon_threadsafe(
+                    entry.runtime_data.async_handle_uplink,
+                    uplink({"passthrough_response": reply.hex()}, f_port=10, payload=reply),
+                )
+        return MagicMock(rc=0)
+    client.publish.side_effect = publish
+
+
+async def press(hass, box, what):
+    await hass.services.async_call("button", "press", {"entity_id": f"button.rada_box_{box}_desinfectie_{what}"}, blocking=True)
+
+
+def state(hass, name):
+    return hass.states.get(f"sensor.rada_box_1_{name}").state
+
+
+async def test_disinfect_cycle(hass, freezer):
     await hass.config.async_set_time_zone("Europe/Amsterdam")
     freezer.move_to("2026-12-10 09:00:00+00:00")  # 10:00 Amsterdam
-    entry, client = await setup(hass, OPTIONS)
+    entry, client = await setup(hass)
     hub = entry.runtime_data
     hub.async_handle_uplink(uplink(DECODED))
-    hass.states.async_set(LOCK, "locked")
-    hass.states.async_set(DOOR, "off")
     await hass.async_block_till_done()
+    log = [0x1A0A, 0xC000 | (10 * 60 + 30), 0, 1]  # 10-12-2026 10:30, PASS
+    auto_reply(hass, entry, client, lambda req: rada_reply(req, regs=log if req[1] == 3 else None))
 
-    await hass.services.async_call("button", "press", {"entity_id": "button.rada_box_1_spoelbeurt_starten"}, blocking=True)
-    now = dt_util.now()
-    settings = RADA.FlushSettings(duration_s=900, setpoint_c=38.0)
+    await press(hass, 1, "starten")
     downs = sent(client)
-    assert downs == [
-        ("v3/klant-legionella@ttn/devices/uc100-rada/down/push", 10, RADA.set_clock(1, now)),
-        ("v3/klant-legionella@ttn/devices/uc100-rada/down/push", 10, RADA.flush_block(1, 1, 10 * 60 + 3, settings)),
-    ]
-    # inhoud van het spoelprogramma: type 1, 1 dag, 900 s, 38,0 °C, 10:03, 60 s
-    assert downs[1][2].hex() == "011001180006" "0c" "0001" "0001" "0384" "017c" "025b" "003c" + downs[1][2][-2:].hex()
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_ha").state == "gepland"
+    # Arm + Trigger in één FC16-opdracht: 01 10 0132 0002 04 6172 5452
+    assert downs == [("v3/klant-legionella@ttn/devices/uc100-rada/down/push", 10, RADA.arm_and_trigger(1))]
+    assert downs[0][2][:-2].hex() == "011001320002046172" "5452"
+    assert state(hass, "desinfectie_ha") == "gestart"
 
-    # nog een keer drukken mag niet
     with pytest.raises(HomeAssistantError, match="loopt al"):
-        await hass.services.async_call("button", "press", {"entity_id": "button.rada_box_1_spoelbeurt_starten"}, blocking=True)
+        await press(hass, 1, "starten")
 
-    # Rada bevestigt het schrijven (FC16-echo op reg 280) via pass-through
-    echo = bytes.fromhex("011001180006")
-    echo += RADA.crc16(echo).to_bytes(2, "little")
-    hub.async_handle_uplink(uplink({"passthrough_response": echo.hex()}, f_port=10, payload=echo))
+    # melding bij verandering: status 6 = desinfectie, daarna 0 = uit
+    hub.async_handle_uplink(uplink({"box_1_valve_status": "thermische desinfectie", "box_1_valve_status_code": 6}))
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_ha").state == "gepland (bevestigd)"
-
-    # melding bij verandering: box 1 spoelt
-    hub.async_handle_uplink(uplink({"box_1_valve_status": "spoelen (duty flush)", "box_1_valve_status_code": 4}))
+    assert state(hass, "desinfectie_ha") == "bezig"
+    freezer.move_to("2026-12-10 09:35:00+00:00")
+    hub.async_handle_uplink(uplink({"box_1_valve_status": "uit", "box_1_valve_status_code": 0}))
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_ha").state == "bezig"
+    assert state(hass, "desinfectie_ha") == "afronden"
 
-    # na 10:03 + 1 min + 15 min + 3 min marge wordt het programma uitgezet (type 0)
-    freezer.move_to("2026-12-10 09:22:30+00:00")
+    # 1 min later: logboek (reg 156-159) uitlezen
+    freezer.move_to("2026-12-10 09:36:30+00:00")
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    assert sent(client)[-1][2] == RADA.flush_block(1, 0, 10 * 60 + 3, settings)
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_ha").state == "wacht op resultaat"
+    assert sent(client)[-1][2] == RADA.read_holding(1, 156, 4)
+    assert state(hass, "desinfectie_ha") == "klaar"
+    assert state(hass, "resultaat_thermische_desinfectie") == "PASS"
+    assert state(hass, "laatste_thermische_desinfectie") == "2026-12-10T09:30:00+00:00"
+    assert len(sent(client)) == 2
 
-    # rapport met nieuwe spoeldatum + resultaat
-    done = dict(DECODED, box_1_duty_flush_last="2026-12-10T10:03:00", box_1_valve_status="pauze", box_1_valve_status_code=3)
-    hub.async_handle_uplink(uplink(done))
-    await hass.async_block_till_done()
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_ha").state == "klaar"
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_info").state == "resultaat tappunt 1: OK"
-    assert len(sent(client)) == 3
-
-
-async def test_flush_refused(hass, freezer):
-    await hass.config.async_set_time_zone("Europe/Amsterdam")
-    freezer.move_to("2026-12-10 09:00:00+00:00")
-    entry, client = await setup(hass, OPTIONS)
-    entry.runtime_data.async_handle_uplink(uplink(DECODED))
-    hass.states.async_set(LOCK, "unlocked")
-    hass.states.async_set(DOOR, "off")
-    await hass.async_block_till_done()
-
-    async def press(box):
-        await hass.services.async_call("button", "press", {"entity_id": f"button.rada_box_{box}_spoelbeurt_starten"}, blocking=True)
-
-    with pytest.raises(HomeAssistantError, match="niet veilig: lock.badkamer_1 = unlocked"):
-        await press(1)
-    with pytest.raises(HomeAssistantError, match="vorige spoelbeurt gaf een storing"):
-        await press(2)
-    with pytest.raises(HomeAssistantError, match="niet bereikbaar"):
-        await press(3)
-    # spoelbeurt van vannacht 02:00: binnen 24 uur weigeren
-    hass.states.async_set(LOCK, "locked")
-    entry.runtime_data.async_handle_uplink(uplink({"box_1_duty_flush_last": "2026-12-10T02:00:00"}))
-    await hass.async_block_till_done()
-    with pytest.raises(HomeAssistantError, match="binnen 24 uur"):
-        await press(1)
-    assert client.publish.call_count == 0
-
-
-async def test_flush_safety_stop(hass, freezer):
-    await hass.config.async_set_time_zone("Europe/Amsterdam")
-    freezer.move_to("2026-12-10 09:00:00+00:00")
-    entry, client = await setup(hass, OPTIONS)
-    entry.runtime_data.async_handle_uplink(uplink(DECODED))
-    hass.states.async_set(LOCK, "locked")
-    hass.states.async_set(DOOR, "off")
-    await hass.async_block_till_done()
-    await hass.services.async_call("button", "press", {"entity_id": "button.rada_box_1_spoelbeurt_starten"}, blocking=True)
-
-    hass.states.async_set(DOOR, "on")  # deur gaat open
-    await hass.async_block_till_done()
-    downs = sent(client)
-    assert downs[2][2] == RADA.stop_valve(1) == bytes.fromhex("010600040000") + downs[2][2][-2:]
-    assert downs[3][2][:8] == bytes.fromhex("0110011800060c00")  # type 0 = uit
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_ha").state == "gestopt"
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_info").state == f"veiligheid: {DOOR}"
-
-    # timers zijn weg: later niets meer versturen
-    freezer.move_to("2026-12-10 10:30:00+00:00")
+    # niets meer gepland
+    freezer.move_to("2026-12-10 12:00:00+00:00")
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    assert len(sent(client)) == 4
+    assert len(sent(client)) == 2
 
 
-async def test_flush_restart_keeps_job(hass, freezer):
+async def test_disinfect_fallback_and_check(hass, freezer):
+    """Rada weigert 306-307 in één keer: losse Arm en Trigger. Geen statusmelding: zelf reg 4 lezen."""
     await hass.config.async_set_time_zone("Europe/Amsterdam")
     freezer.move_to("2026-12-10 09:00:00+00:00")
-    entry, client = await setup(hass, OPTIONS)
+    entry, client = await setup(hass)
     entry.runtime_data.async_handle_uplink(uplink(DECODED))
-    hass.states.async_set(LOCK, "locked")
-    hass.states.async_set(DOOR, "off")
     await hass.async_block_till_done()
-    await hass.services.async_call("button", "press", {"entity_id": "button.rada_box_1_spoelbeurt_starten"}, blocking=True)
+
+    def answer(req):
+        if req[1] == 0x10:
+            return rada_reply(req, exc=2)
+        if req[1] == 0x03 and req[3] == 4:
+            return rada_reply(req, regs=[6])
+        return rada_reply(req)
+    auto_reply(hass, entry, client, answer)
+
+    await press(hass, 1, "starten")
+    assert [d[2] for d in sent(client)] == [RADA.arm_and_trigger(1), RADA.arm(1), RADA.trigger(1)]
+    assert RADA.arm(1)[:-2].hex() == "010601326172" and RADA.trigger(1)[:-2].hex() == "010601335452"
+    assert state(hass, "desinfectie_ha") == "gestart"
+
+    freezer.move_to("2026-12-10 09:05:30+00:00")
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert sent(client)[-1][2] == RADA.read_holding(1, 4, 1)
+    assert state(hass, "desinfectie_ha") == "bezig"
+
+
+async def test_disinfect_refused_and_abort(hass, freezer):
+    await hass.config.async_set_time_zone("Europe/Amsterdam")
+    freezer.move_to("2026-12-10 09:00:00+00:00")
+    entry, client = await setup(hass)
+    entry.runtime_data.async_handle_uplink(uplink(DECODED))
+    await hass.async_block_till_done()
+
+    # Rada weigert ook de losse opdrachten (bijv. mengkraan niet uit): duidelijke fout
+    auto_reply(hass, entry, client, lambda req: rada_reply(req, exc=3))
+    with pytest.raises(HomeAssistantError, match=r"niet gestart: Modbus-fout 3 \(ongeldige waarde\)"):
+        await press(hass, 1, "starten")
+    assert state(hass, "desinfectie_ha") == "mislukt"
+
+    # geen antwoord: na 45 s fout, geen herhaling
+    auto_reply(hass, entry, client, lambda req: None)
+    n = len(sent(client))
+    task = hass.async_create_task(press(hass, 1, "starten"))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    freezer.tick(timedelta(seconds=46))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    with pytest.raises(HomeAssistantError, match="geen antwoord"):
+        await asyncio.wait_for(task, 120)
+    assert len(sent(client)) == n + 1
+
+    # afbreken mag altijd: reg 308
+    auto_reply(hass, entry, client, lambda req: rada_reply(req))
+    await press(hass, 1, "afbreken")
+    assert sent(client)[-1][2][:-2].hex() == "010601340001"
+    assert state(hass, "desinfectie_ha") == "afgebroken"
+    assert "heet water" in state(hass, "desinfectie_info")
+
+
+async def test_disinfect_restart_keeps_job(hass, freezer):
+    await hass.config.async_set_time_zone("Europe/Amsterdam")
+    freezer.move_to("2026-12-10 09:00:00+00:00")
+    entry, client = await setup(hass)
+    entry.runtime_data.async_handle_uplink(uplink(DECODED))
+    await hass.async_block_till_done()
+    auto_reply(hass, entry, client, lambda req: rada_reply(req))
+    await press(hass, 1, "starten")
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     client2 = MagicMock()
-    client2.publish.return_value = MagicMock(rc=0)
     with patch.object(HUB, "build_client", return_value=client2):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     entry.runtime_data.connected = True
-    assert hass.states.get("sensor.rada_box_1_spoelbeurt_ha").state == "gepland"
-    # na herstart wordt het programma toch op tijd uitgezet
-    freezer.move_to("2026-12-10 09:22:30+00:00")
+    auto_reply(hass, entry, client2, lambda req: rada_reply(req, regs=[0]))
+    assert state(hass, "desinfectie_ha") == "gestart"
+    # na herstart wordt na 5 min toch de status gecontroleerd
+    freezer.move_to("2026-12-10 09:05:30+00:00")
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    assert sent(client2)[-1][2][:8] == bytes.fromhex("0110011800060c00")
+    assert sent(client2)[0][2] == RADA.read_holding(1, 4, 1)
+
+
+async def test_old_flush_entities_removed(hass):
+    entry = MockConfigEntry(domain=DOMAIN, data=DATA, unique_id="x")
+    entry.add_to_hass(hass)
+    reg = er.async_get(hass)
+    old = reg.async_get_or_create("button", DOMAIN, "klant-legionella_uc100-rada_box01_flush_start", config_entry=entry)
+    keep = reg.async_get_or_create("sensor", DOMAIN, "klant-legionella_uc100-rada_box01_duty_flush_last", config_entry=entry)
+    with patch.object(HUB, "build_client", return_value=MagicMock()):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert reg.async_get(old.entity_id) is None
+    assert reg.async_get(keep.entity_id) is not None
 
 
 def test_rada_frames():
     assert RADA.crc16(bytes.fromhex("010300000001")) == 0x0A84
     assert RADA.encode_date(datetime(2013, 10, 4, 11, 28)) == 0x0D04A2B0  # voorbeeld uit de Rada-gids
+    assert RADA.decode_date(0x0D04A2B0) == datetime(2013, 10, 4, 11, 28)
+    assert RADA.decode_date(0) is None
     r = RADA.parse_response(RADA.write_single(5, 4, 0))
     assert (r.slave, r.function, r.address, r.exception) == (5, 6, 4, None)
-    exc = bytes([5, 0x90, 3])
-    exc += RADA.crc16(exc).to_bytes(2, "little")
+    assert RADA.parse_response(rada_reply(RADA.read_holding(1, 29, 1), regs=[410])).values == (410,)
+    # echt antwoord van box 1 op locatie (reg 280-291)
+    real = bytes.fromhex("0103180001000300780140030c003c00000c561a0ac3ec1a0ac30c9df5")
+    assert RADA.parse_response(real).values[:6] == (1, 3, 120, 320, 780, 60)
+    exc = frame(bytes([5, 0x90, 3]))
     assert RADA.parse_response(exc).exception == 3
     assert RADA.parse_response(b"\x05\x90\x03\x00\x00") is None  # foute CRC
 
@@ -293,24 +349,16 @@ async def test_options_and_device_filter(hass):
     assert flow["type"] == "form" and flow["step_id"] == "init"
     assert flow["data_schema"].schema["devices"].config["options"] == ["knop-1", "uc100-rada"]
 
-    step2 = await hass.config_entries.options.async_configure(flow["flow_id"], {"devices": ["uc100-rada"]})
-    assert step2["step_id"] == "flush"
-    keys = [str(k) for k in step2["data_schema"].schema]
-    assert keys == ["flush_minutes", "lead_minutes", "setpoint", "box_1_safety", "box_2_safety", "box_3_safety"]
-
     with patch.object(HUB, "build_client", return_value=MagicMock()):
-        done = await hass.config_entries.options.async_configure(
-            step2["flow_id"], {"flush_minutes": 10, "lead_minutes": 3, "setpoint": 40, "box_1_safety": [LOCK]}
-        )
+        done = await hass.config_entries.options.async_configure(flow["flow_id"], {"devices": ["uc100-rada"]})
         await hass.async_block_till_done()
     assert done["type"] == "create_entry"
-    assert entry.options == {"devices": ["uc100-rada"], "flush_minutes": 10, "lead_minutes": 3, "setpoint": 40.0, "box_1_safety": [LOCK]}
+    assert entry.options == {"devices": ["uc100-rada"]}
 
     # knop-1 weg, Rada-boxen (subapparaten van uc100-rada) blijven
     assert knop(devreg) is None
     assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, "klant-legionella_knop-1_temperature") is None
     assert hass.states.get("sensor.rada_box_1_mengkraan_status").state == "aan"
-    assert entry.runtime_data.flush.settings.duration_s == 600
 
 
 async def test_stale_unavailable(hass, freezer):

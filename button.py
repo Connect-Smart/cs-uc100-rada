@@ -1,4 +1,4 @@
-"""Knoppen per Rada-box: spoelbeurt starten en stoppen."""
+"""Knoppen per Rada-box: thermische desinfectie starten en afbreken."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ async def async_setup_entry(
         if device_id in created or not hub.devices.get(device_id, {}).get("info", {}).get("box"):
             return
         created.add(device_id)
-        async_add_entities([FlushStartButton(hub, device_id), FlushStopButton(hub, device_id)])
+        async_add_entities([DisinfectStartButton(hub, device_id), DisinfectAbortButton(hub, device_id)])
 
     for device_id in list(hub.box_devices()):
         _add(device_id)
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_NEW_FIELDS.format(entry.entry_id), _add))
 
 
-class _FlushButton(ButtonEntity):
+class _BoxButton(ButtonEntity):
     _attr_has_entity_name = True
     _key = ""
 
@@ -42,19 +42,19 @@ class _FlushButton(ButtonEntity):
         self._attr_device_info = device_info(hub, device_id)
 
 
-class FlushStartButton(_FlushButton):
-    _key = "flush_start"
-    _attr_name = "Spoelbeurt starten"
-    _attr_icon = "mdi:water-pump"
+class DisinfectStartButton(_BoxButton):
+    _key = "disinfection_start"
+    _attr_name = "Desinfectie starten"
+    _attr_icon = "mdi:thermometer-high"
 
     async def async_press(self) -> None:
-        await self.hub.flush.async_start(self.device_id)
+        await self.hub.disinfect.async_start(self.device_id)
 
 
-class FlushStopButton(_FlushButton):
-    _key = "flush_stop"
-    _attr_name = "Spoelbeurt stoppen"
-    _attr_icon = "mdi:water-pump-off"
+class DisinfectAbortButton(_BoxButton):
+    _key = "disinfection_abort"
+    _attr_name = "Desinfectie afbreken"
+    _attr_icon = "mdi:stop-circle-outline"
 
     async def async_press(self) -> None:
-        await self.hub.flush.async_stop(self.device_id)
+        await self.hub.disinfect.async_abort(self.device_id)

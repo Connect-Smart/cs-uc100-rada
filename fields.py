@@ -93,10 +93,10 @@ KNOWN: dict[str, FieldMeta] = {
     "modbus_ok": FieldMeta(
         "Modbus verbinding", platform=BINARY_SENSOR, device_class=BinarySensorDeviceClass.CONNECTIVITY, category=DIAG
     ),
-    # --- spoelbeurt vanuit HA (flush.py) ---
-    "flush_job": FieldMeta("Spoelbeurt (HA)", icon="mdi:water-sync"),
-    "flush_job_start": FieldMeta("Spoelbeurt starttijd", device_class=SensorDeviceClass.TIMESTAMP),
-    "flush_job_info": FieldMeta("Spoelbeurt info", icon="mdi:information-outline"),
+    # --- thermische desinfectie vanuit HA (disinfect.py) ---
+    "disinfection_job": FieldMeta("Desinfectie (HA)", icon="mdi:thermometer-high"),
+    "disinfection_job_start": FieldMeta("Desinfectie gestart om", device_class=SensorDeviceClass.TIMESTAMP),
+    "disinfection_job_info": FieldMeta("Desinfectie info", icon="mdi:information-outline"),
     # --- Milesight UC100 ---
     "firmware_version": FieldMeta("Firmware", category=DIAG),
     "hardware_version": FieldMeta("Hardware", category=DIAG),

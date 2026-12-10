@@ -1,7 +1,7 @@
 # CS UC100 Rada: Rada Outlook → Milesight UC100-EA → TTN → Home Assistant
 
 Meerdere Rada Outlook Sensor Boxen (daisy-chain op één RS485-bus) uitlezen met één UC100, via TTN naar Home Assistant.
-Per box een eigen apparaat in HA, met een knop **Spoelbeurt starten**.
+Per box een eigen apparaat in HA, met knoppen **Desinfectie starten** en **Desinfectie afbreken** (thermische desinfectie van de Rada zelf).
 
 Inhoud:
 - `ttn-decoder.js`: payload formatter voor TTN (Uplink, type "Custom Javascript formatter")
@@ -20,8 +20,8 @@ Box N heeft Modbus-adres N (dipswitch 1-5). 2 kanalen per box, dus maximaal 16 b
 | 2N-1 | 290-293 | Hold64 ABCDEFGH | laatste spoelbeurt (datum/tijd), spoelresultaat tappunt 1 en 2 |
 | 2N | 4-5 | Hold32 ABCD | mengkraan-status, statusbits (water loopt, pomp, ventilator, PIR, sleutelschakelaar) |
 
-RS485: 9600 8N1, 50 ms / 500 ms / 3 retries. **Active pass-through aan, poort 10** (voor de spoelknop; de kanalen blijven werken).
-Rapportage elke 1800 s. Per box een IF-THEN-regel: verandert het statuskanaal, dan direct een uplink (spoelen gestart/klaar).
+RS485: 9600 8N1, 50 ms / 500 ms / 3 retries. **Active pass-through aan, poort 10** (voor de desinfectieknoppen; de kanalen blijven werken).
+Rapportage elke 1800 s. Per box een IF-THEN-regel: verandert het statuskanaal, dan direct een uplink (desinfectie gestart/klaar).
 Watertemperatuur, storingscode en desinfectie zitten er niet in (te weinig kanalen).
 
 ## 2. Op locatie (collega)
@@ -55,7 +55,7 @@ Getest op firmware 01.01: kanaalconfig, little-endian adres, 64-bit kanaal (reg 
 1. Maak een applicatie aan (bijv. `klant-legionella`) en voeg een end device toe: Milesight UC100, EU868, OTAA.
    Voer de keys van het label of uit de ToolBox in.
 2. Payload formatters → Uplink → Custom Javascript → plak `ttn-decoder.js`.
-3. API keys → key met rechten **Read application traffic** en **Write downlink application traffic** (nodig voor de spoelknop).
+3. API keys → key met rechten **Read application traffic** en **Write downlink application traffic** (nodig voor de desinfectieknoppen).
    Bewaar de key, want TTN toont hem maar één keer.
 
 ## 4. Home Assistant
@@ -65,37 +65,45 @@ Getest op firmware 01.01: kanaalconfig, little-endian adres, 64-bit kanaal (reg 
    cd /config/custom_components
    git clone https://github.com/Connect-Smart/cs-uc100-rada.git   # bijwerken: git pull
    ```
-   Herstart HA. **Overstap van versie 0.2 (`ttn_autosensors`):** verwijder eerst de oude integratie "TTN LoRaWAN auto-sensoren"
+   Herstart HA. Vanaf 0.4 verdwijnen de spoelknoppen van 0.3 vanzelf. **Overstap van versie 0.2 (`ttn_autosensors`):** verwijder eerst de oude integratie "TTN LoRaWAN auto-sensoren"
    en voeg daarna **CS UC100 Rada** toe; het domein is veranderd.
 2. Instellingen → Apparaten & diensten → Integratie toevoegen → **CS UC100 Rada**: cluster, Application ID, API key.
 3. ⚙ Configureren:
    - **Devicefilter:** kies alleen de UC100 (bijv. `rada-modbus`); de boxen horen daar automatisch bij.
-   - **Spoelen:** spoelduur (standaard 15 min), start na (standaard 2 min), temperatuur (standaard 38 °C, Rada min. 30 °C),
-     en per box de **veiligheidsentiteiten**: sloten moeten *op slot*, deur-/bewegingssensoren *uit*.
-     Een box zonder veiligheidsentiteiten kan niet vanuit HA gespoeld worden.
+
+Op locatie al ingesteld (gelezen bij box 1 op 10-12-2026): eigen spoelprogramma van de Rada, STANDARD, elke 3 dagen om 13:00 Rada-tijd,
+2 min op 32 °C. Dat blijft zo; HA schrijft niets in het spoelprogramma. Max. setpoint (reg 29) = 41 °C. Rada-klok loopt 1 uur voor.
 
 Per box (apparaat "Rada box N" onder de UC100): mengkraan-status, water loopt, laatste spoelbeurt, spoelresultaat per tappunt,
-spoelstoring, Modbus-verbinding, knoppen **Spoelbeurt starten/stoppen** en de status **Spoelbeurt (HA)**.
+spoelstoring, aanwezigheid (desinfectie-PIR), Modbus-verbinding, knoppen **Desinfectie starten/afbreken**,
+status **Desinfectie (HA)** + info, **Laatste thermische desinfectie** en **Resultaat thermische desinfectie** (PASS/FAIL).
 
-### Spoelbeurt starten
+### Thermische desinfectie
 
-De knop gebruikt de duty flush van de Rada zelf (registers 280-285), via UC100 pass-through:
-1. Controle: box bereikbaar, geen storing, niet al bezig, laatste spoelbeurt > 24 uur geleden, veiligheidsentiteiten veilig.
-   Anders een foutmelding en wordt er niets verstuurd.
-2. Downlink 1: Rada-klok gelijkzetten (reg 288-289). Downlink 2: programma STANDARD, starttijd = nu + 2 min (afgerond), duur, temperatuur.
-3. De Rada spoelt zelf op de starttijd; valt LoRa weg, dan maakt de Rada de spoelbeurt af.
-4. Starttijd + opwarmtijd + duur + 3 min: downlink 3 zet het programma weer **uit**, zodat de Rada niet de volgende dag zelf spoelt.
-5. Klaar = nieuwe datum *laatste spoelbeurt*; status wordt *klaar* of *mislukt* (met resultaat). Na 45 min zonder nieuwe datum: *mislukt*.
-6. Gaat een veiligheidsentiteit tijdens de spoelbeurt op onveilig: mengkraan uit (reg 4 = 0) en programma uit.
-Gebruikt 3 downlinks per spoelbeurt (TTN fair use ~10 per dag per device).
+**HA controleert niets vooraf** (slot, beweging, deur): dat regel je zelf met automatiseringen, bijvoorbeeld
+de knop *Desinfectie afbreken* laten drukken als de deur opengaat of er beweging is. De Rada breekt zelf af bij
+beweging op zijn eigen PIR, te lage temperatuur, een storing of stroomuitval.
+
+Eenmalig door de installateur (Rada-tool): desinfectie aan (reg 28 bit 1 en reg 49 bit 1), type en waarden (reg 93, 95-99),
+PIR per Sensor Box aangesloten. Volgens de gids moet de mengkraan UIT staan en zijn de tappunten 15 min niet gebruikt.
+
+1. **Starten:** Arm (reg 306 = 0x6172) en Trigger (reg 307 = 0x5452) in één schrijfopdracht (FC16, 1 downlink).
+   Weigert de Rada dat met een Modbus-fout, dan twee losse opdrachten direct na elkaar (de Rada eist max. 10 s ertussen).
+   Weigert de Rada ook die, of komt er binnen 45 s geen antwoord, dan geeft de knop een foutmelding.
+2. **Bezig:** mengkraan-status 6 (via de melding-bij-verandering). Na 5 min nog geen status 6: HA leest reg 4 zelf uit.
+3. **Klaar:** status niet meer 6 → na 1 min leest HA reg 156-159 (datum + PASS/FAIL). Na 90 min in elk geval.
+4. **Afbreken:** reg 308 (altijd mogelijk, ook als de desinfectie niet vanuit HA gestart is).
+   **Daarna kan er heet water in de leidingen staan.**
+
+Downlinks per desinfectie: 2-3 (start, resultaat, soms status). TTN fair use ~10 per dag per device (alle 11 boxen samen).
 
 ## 5. Risico's en open punten
 
-- **Spoelknop is nog niet op locatie getest.** Gebouwd volgens de Rada-gids; eerste proef met één box en iemand erbij.
-- Aannames: pass-through-antwoord komt terug op poort 10; wachttijd 1 dag verhindert een spoelbeurt binnen 24 uur na de vorige;
-  `Activation Time` wordt ook gebruikt als het programma net is ingesteld.
-- Komt downlink 3 (programma uit) niet aan, dan probeert HA het elke 5 min opnieuw; lukt dat niet, dan spoelt de Rada de volgende dag nog een keer (38 °C, geen verbrandingsrisico).
+- **Desinfectieknoppen zijn nog niet op locatie getest.** Gebouwd volgens de Rada-gids; eerste proef met één box en iemand erbij.
+- Aannames: Arm + Trigger in één FC16-opdracht wordt geaccepteerd (anders terugval op twee losse, krap binnen 10 s via LoRa);
+  reg 308 accepteert waarde 1 (de gids noemt geen waarde).
+- Pass-through-antwoord op poort 10 is getest (lezen van box 1, ~3 s heen en terug).
 - **Airtime:** rapport van 11 boxen is ~220 bytes (~0,4 s bij SF7). Interval niet korter dan 30 min (TTN fair use 30 s/dag).
-- Na een spoelbeurt vanuit HA staat het spoelprogramma van de box op **UIT**. Een automatisch schema van de Rada zelf
-  (standaard: elke 3 dagen om 02:00 zodra het tappunt ENABLED is) wordt daarmee uitgezet.
-- Thermische desinfectie wordt bewust niet aangestuurd (vol heet water op alle tappunten).
+- Thermische desinfectie levert vol heet water op alle tappunten. Veiligheid (kamer leeg en op slot) zit niet in de integratie
+  maar in HA-automatiseringen; de Rada-PIR is de beveiliging die ook werkt als LoRa of HA wegvalt.
+- *Laatste spoelbeurt* en *Laatste thermische desinfectie* tonen Rada-tijd; de Rada-klok loopt nu 1 uur voor.

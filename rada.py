@@ -13,13 +13,19 @@ import struct
 # UC100 pass-through (Active Pass-through): ruwe Modbus RTU-frames op deze LoRaWAN-poort
 PASSTHROUGH_PORT = 10
 
-REG_VALVE_STATUS = 4        # 0 = OFF (schrijven stopt de mengkraan)
-REG_FLUSH_BLOCK = 280       # 280-285: type, wachttijd (dagen), duur (s), setpoint (x0.1 °C), starttijd (min), opwarmtijd (s)
-REG_CLOCK = 288             # 288-289: systeemdatum/-tijd (Rada-datumformaat)
+REG_VALVE_STATUS = 4          # 6 = thermische desinfectie actief
+REG_DISINFECTION_LOG = 156    # 156-157 datum/tijd, 158 gebruiker, 159 resultaat (0 FAIL, 1 PASS)
+REG_ARM = 306                 # schrijf 0x6172
+REG_TRIGGER = 307             # schrijf 0x5452, binnen 10 s na Arm
+REG_ABORT = 308               # schrijven = afbreken
 
-FLUSH_OFF = 0
-FLUSH_STANDARD = 1
+ARM_VALUE = 0x6172
+TRIGGER_VALUE = 0x5452
+ABORT_VALUE = 0x0001          # de gids noemt geen waarde: "perform a WRITE command"
 
+VALVE_DISINFECTION = 6
+
+FC_READ_HOLDING = 0x03
 FC_WRITE_SINGLE = 0x06
 FC_WRITE_MULTIPLE = 0x10
 
@@ -37,6 +43,10 @@ def _frame(body: bytes) -> bytes:
     return body + struct.pack("<H", crc16(body))
 
 
+def read_holding(slave: int, address: int, count: int) -> bytes:
+    return _frame(struct.pack(">BBHH", slave, FC_READ_HOLDING, address, count))
+
+
 def write_single(slave: int, address: int, value: int) -> bytes:
     return _frame(struct.pack(">BBHH", slave, FC_WRITE_SINGLE, address, value & 0xFFFF))
 
@@ -47,55 +57,64 @@ def write_multiple(slave: int, address: int, values: list[int]) -> bytes:
     return _frame(body)
 
 
+# ---------- thermische desinfectie ----------
+def arm_and_trigger(slave: int) -> bytes:
+    """Arm (306) en Trigger (307) in één schrijfopdracht: geen risico op de 10 s-grens via LoRa.
+
+    Niet in de gids beschreven; weigert de Rada dit (Modbus-fout), dan valt HA terug op arm() + trigger().
+    """
+    return write_multiple(slave, REG_ARM, [ARM_VALUE, TRIGGER_VALUE])
+
+
+def arm(slave: int) -> bytes:
+    return write_single(slave, REG_ARM, ARM_VALUE)
+
+
+def trigger(slave: int) -> bytes:
+    return write_single(slave, REG_TRIGGER, TRIGGER_VALUE)
+
+
+def abort(slave: int) -> bytes:
+    return write_single(slave, REG_ABORT, ABORT_VALUE)
+
+
+def read_disinfection_log(slave: int) -> bytes:
+    return read_holding(slave, REG_DISINFECTION_LOG, 4)
+
+
+def read_valve_status(slave: int) -> bytes:
+    return read_holding(slave, REG_VALVE_STATUS, 1)
+
+
+# ---------- datum ----------
 def encode_date(when: datetime) -> int:
     """Rada 'Generic date and time': bits 31-24 jaar na 2000, 23-16 dag, 15-12 maand, 11-0 minuten."""
     return ((when.year - 2000) << 24) | (when.day << 16) | (when.month << 12) | (when.hour * 60 + when.minute)
 
 
-def decode_date(value: int) -> tuple[int, int, int, int, int] | None:
-    """(jaar, maand, dag, uur, minuut) of None bij 0."""
-    if not value:
+def decode_date(value: int) -> datetime | None:
+    """Rada-datum naar datetime zonder tijdzone (Rada-tijd). None bij 0 of ongeldig."""
+    mins, day, month = value & 0x0FFF, (value >> 16) & 0xFF, (value >> 12) & 0x0F
+    if not value or mins >= 1440 or not 1 <= month <= 12 or not 1 <= day <= 31:
         return None
-    mins = value & 0x0FFF
-    return 2000 + ((value >> 24) & 0xFF), (value >> 12) & 0x0F, (value >> 16) & 0xFF, mins // 60, mins % 60
+    try:
+        return datetime(2000 + ((value >> 24) & 0xFF), month, day, mins // 60, mins % 60)
+    except ValueError:
+        return None
 
 
-def set_clock(slave: int, when: datetime) -> bytes:
-    v = encode_date(when)
-    return write_multiple(slave, REG_CLOCK, [v >> 16, v & 0xFFFF])
-
-
-@dataclass(frozen=True)
-class FlushSettings:
-    duration_s: int = 900          # reg 282
-    setpoint_c: float = 38.0       # reg 283 (min. 30 °C, max. 5 °C onder Maximum Setpoint)
-    warmup_s: int = 60             # reg 285
-    delay_days: int = 1            # reg 281
-
-
-def flush_block(slave: int, flush_type: int, start_minutes: int, s: FlushSettings) -> bytes:
-    """Registers 280-285 moeten in één keer geschreven worden (write multiple)."""
-    return write_multiple(
-        slave,
-        REG_FLUSH_BLOCK,
-        [flush_type, s.delay_days, s.duration_s, round(s.setpoint_c * 10), start_minutes % 1440, s.warmup_s],
-    )
-
-
-def stop_valve(slave: int) -> bytes:
-    return write_single(slave, REG_VALVE_STATUS, 0)
-
-
+# ---------- antwoorden ----------
 @dataclass(frozen=True)
 class Response:
     slave: int
     function: int
     address: int | None = None
     exception: int | None = None   # Modbus exception code (1 = illegal function, 2 = illegal address, 3 = illegal data)
+    values: tuple[int, ...] = ()   # FC03: gelezen registers
 
 
 def parse_response(data: bytes) -> Response | None:
-    """Antwoord van de Rada op een schrijfopdracht (via UC100 pass-through). None = geen geldig frame."""
+    """Antwoord van een Rada (via UC100 pass-through). None = geen geldig frame."""
     if len(data) < 5 or crc16(data[:-2]) != struct.unpack("<H", data[-2:])[0]:
         return None
     slave, fc = data[0], data[1]
@@ -103,4 +122,7 @@ def parse_response(data: bytes) -> Response | None:
         return Response(slave, fc & 0x7F, exception=data[2])
     if fc in (FC_WRITE_SINGLE, FC_WRITE_MULTIPLE) and len(data) >= 8:
         return Response(slave, fc, address=struct.unpack(">H", data[2:4])[0])
+    if fc == FC_READ_HOLDING and len(data) >= 5 + data[2]:
+        n = data[2] // 2
+        return Response(slave, fc, values=struct.unpack(f">{n}H", data[3 : 3 + 2 * n]))
     return Response(slave, fc)

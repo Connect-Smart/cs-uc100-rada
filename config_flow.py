@@ -16,11 +16,6 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
-    EntitySelector,
-    EntitySelectorConfig,
-    NumberSelector,
-    NumberSelectorConfig,
-    NumberSelectorMode,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -30,18 +25,10 @@ from .const import (
     CONF_API_KEY,
     CONF_APP_ID,
     CONF_DEVICES,
-    CONF_FLUSH_MINUTES,
     CONF_HOST,
-    CONF_LEAD_MINUTES,
-    CONF_SAFETY,
-    CONF_SETPOINT,
     CONF_TIMEOUT_HOURS,
-    DEFAULT_BOXES,
-    DEFAULT_FLUSH_MINUTES,
     DEFAULT_HOST,
-    DEFAULT_LEAD_MINUTES,
     DEFAULT_PORT,
-    DEFAULT_SETPOINT,
     DEFAULT_TIMEOUT_HOURS,
     DOMAIN,
 )
@@ -113,16 +100,12 @@ class TTNAutoSensorsConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class TTNAutoSensorsOptionsFlow(OptionsFlow):
-    """Stap 1: devicefilter. Stap 2: spoelinstellingen en veiligheidssensoren per box."""
-
-    def __init__(self) -> None:
-        self._options: dict[str, Any] = {}
+    """Devicefilter."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
             devices = sorted({d.strip() for d in user_input.get(CONF_DEVICES, []) if d.strip()})
-            self._options = {**self.config_entry.options, CONF_DEVICES: devices}
-            return await self.async_step_flush()
+            return self.async_create_entry(data={CONF_DEVICES: devices})
 
         current = list(self.config_entry.options.get(CONF_DEVICES) or [])
         hub = getattr(self.config_entry, "runtime_data", None)
@@ -142,41 +125,3 @@ class TTNAutoSensorsOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
-
-    async def async_step_flush(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            opts = {k: v for k, v in self._options.items() if not k.startswith("box_")}
-            for key, value in user_input.items():
-                if key.startswith("box_"):
-                    if value:
-                        opts[key] = list(value)
-                else:
-                    opts[key] = int(value) if key != CONF_SETPOINT else float(value)
-            return self.async_create_entry(data=opts)
-
-        opts = self._options
-        hub = getattr(self.config_entry, "runtime_data", None)
-        boxes = sorted({d["info"]["box"] for d in hub.box_devices().values()}) if hub else []
-        boxes = boxes or list(range(1, DEFAULT_BOXES + 1))
-
-        def number(minimum: float, maximum: float, step: float, unit: str) -> NumberSelector:
-            return NumberSelector(
-                NumberSelectorConfig(
-                    min=minimum, max=maximum, step=step, unit_of_measurement=unit, mode=NumberSelectorMode.BOX
-                )
-            )
-
-        fields: dict[Any, Any] = {
-            vol.Required(CONF_FLUSH_MINUTES, default=opts.get(CONF_FLUSH_MINUTES, DEFAULT_FLUSH_MINUTES)): number(1, 60, 1, "min"),
-            vol.Required(CONF_LEAD_MINUTES, default=opts.get(CONF_LEAD_MINUTES, DEFAULT_LEAD_MINUTES)): number(1, 10, 1, "min"),
-            vol.Required(CONF_SETPOINT, default=opts.get(CONF_SETPOINT, DEFAULT_SETPOINT)): number(30, 45, 0.5, "°C"),
-        }
-        safety = EntitySelector(EntitySelectorConfig(domain=["lock", "binary_sensor"], multiple=True))
-        for box in boxes:
-            key = CONF_SAFETY.format(box)
-            fields[vol.Optional(key, description={"suggested_value": opts.get(key, [])})] = safety
-        return self.async_show_form(
-            step_id="flush",
-            data_schema=vol.Schema(fields),
-            description_placeholders={"boxes": ", ".join(str(b) for b in boxes)},
-        )
