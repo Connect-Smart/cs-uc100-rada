@@ -3,17 +3,17 @@
     "step": {
       "user": {
         "title": "The Things Network",
-        "description": "Verbindt met TTN MQTT en maakt automatisch een sensor voor elk veld uit de decoded payload (payload formatter in TTN vereist).",
+        "description": "Maakt verbinding met TTN MQTT. Elk veld uit de decoded payload wordt een entiteit; Rada-boxen (velden box_N_) krijgen een eigen apparaat.",
         "data": {
-          "host": "TTN-cluster (MQTT host)",
+          "host": "TTN-cluster (MQTT-host)",
           "app_id": "Application ID",
-          "api_key": "API key (recht: Read application traffic)",
-          "timeout_hours": "Onbeschikbaar na (uren zonder bericht)"
+          "api_key": "API key (rechten: Read application traffic + Write downlink application traffic)",
+          "timeout_hours": "Niet beschikbaar na (uren zonder bericht)"
         }
       }
     },
     "error": {
-      "cannot_connect": "TTN MQTT broker niet bereikbaar",
+      "cannot_connect": "TTN MQTT-broker niet bereikbaar",
       "invalid_auth": "Application ID of API key geweigerd"
     },
     "abort": {
@@ -27,6 +27,31 @@
         "description": "Kies welke TTN-devices entiteiten krijgen. Leeg = alle devices van deze applicatie. Devices die je weghaalt worden uit HA verwijderd.",
         "data": {
           "devices": "Alleen deze devices (TTN device ID)"
+        }
+      },
+      "flush": {
+        "title": "Spoelen",
+        "description": "Instellingen voor de knop 'Spoelbeurt starten'. Kies per box (boxen: {boxes}) de veiligheidsentiteiten: sloten moeten op slot zijn en binaire sensoren (deur, beweging) uit. Anders start het spoelen niet en wordt een lopende spoelbeurt gestopt. Een box zonder veiligheidsentiteiten kan niet vanuit HA gespoeld worden.",
+        "data": {
+          "flush_minutes": "Spoelduur",
+          "lead_minutes": "Start na (minuten vanaf nu)",
+          "setpoint": "Spoeltemperatuur (Rada min. 30 °C)",
+          "box_1_safety": "Box 1: veiligheidsentiteiten",
+          "box_2_safety": "Box 2: veiligheidsentiteiten",
+          "box_3_safety": "Box 3: veiligheidsentiteiten",
+          "box_4_safety": "Box 4: veiligheidsentiteiten",
+          "box_5_safety": "Box 5: veiligheidsentiteiten",
+          "box_6_safety": "Box 6: veiligheidsentiteiten",
+          "box_7_safety": "Box 7: veiligheidsentiteiten",
+          "box_8_safety": "Box 8: veiligheidsentiteiten",
+          "box_9_safety": "Box 9: veiligheidsentiteiten",
+          "box_10_safety": "Box 10: veiligheidsentiteiten",
+          "box_11_safety": "Box 11: veiligheidsentiteiten",
+          "box_12_safety": "Box 12: veiligheidsentiteiten",
+          "box_13_safety": "Box 13: veiligheidsentiteiten",
+          "box_14_safety": "Box 14: veiligheidsentiteiten",
+          "box_15_safety": "Box 15: veiligheidsentiteiten",
+          "box_16_safety": "Box 16: veiligheidsentiteiten"
         }
       }
     }

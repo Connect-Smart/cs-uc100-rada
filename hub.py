@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import timedelta
 import json
 import logging
+import re
 import ssl
 from typing import Any
 
@@ -12,11 +14,14 @@ import paho.mqtt.client as mqtt
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .rada import PASSTHROUGH_PORT
 from .const import (
     CONF_API_KEY,
     CONF_APP_ID,
@@ -47,8 +52,41 @@ def uplink_topic(app_id: str) -> str:
     return f"v3/{app_id}@ttn/devices/+/up"
 
 
+def downlink_topic(app_id: str, device_id: str) -> str:
+    return f"v3/{app_id}@ttn/devices/{device_id}/down/push"
+
+
+# velden "box_<N>_<veld>" uit de decoder horen bij een Rada Sensor Box (eigen HA-apparaat)
+BOX_FIELD = re.compile(r"^box_(\d+)_(.+)$")
+BOX_SUFFIX = re.compile(r"_box(\d+)$")
+
+
+def box_device_id(parent: str, box: int) -> str:
+    return f"{parent}_box{box:02d}"
+
+
+def base_device_id(device_id: str) -> str:
+    """TTN device_id van een (sub)apparaat: 'rada-modbus_box03' -> 'rada-modbus'."""
+    return BOX_SUFFIX.sub("", device_id)
+
+
+def split_box_fields(fields: dict[str, Any]) -> tuple[dict[str, Any], dict[int, dict[str, Any]]]:
+    base: dict[str, Any] = {}
+    boxes: dict[int, dict[str, Any]] = {}
+    for key, value in fields.items():
+        m = BOX_FIELD.match(key)
+        if m:
+            boxes.setdefault(int(m.group(1)), {})[m.group(2)] = value
+        else:
+            base[key] = value
+    return base, boxes
+
+
 def parse_uplink(raw: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
-    """Return (device_id, fields, device_info) from a TTN v3 uplink message."""
+    """Return (device_id, fields, device_info) from a TTN v3 uplink message.
+
+    device_info bevat ook f_port en de ruwe bytes (frm_payload) voor pass-through-antwoorden.
+    """
     ids = raw.get("end_device_ids") or {}
     device_id = ids.get("device_id")
     up = raw.get("uplink_message")
@@ -78,7 +116,34 @@ def parse_uplink(raw: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, An
         "manufacturer": version.get("brand_id"),
         "model": version.get("model_id"),
     }
-    return device_id, fields, info
+    try:
+        payload = base64.b64decode(up.get("frm_payload") or "")
+    except ValueError:
+        payload = b""
+    return device_id, fields, {**info, "f_port": up.get("f_port"), "payload": payload}
+
+
+def device_info(hub: "TTNHub", device_id: str) -> DeviceInfo:
+    """Apparaat in HA: een TTN-device, of een Rada-box onder zijn UC100."""
+    info = hub.devices.get(device_id, {}).get("info", {})
+    result = DeviceInfo(
+        identifiers={(DOMAIN, f"{hub.app_id}_{device_id}")},
+        name=info.get("name") or device_id,
+        manufacturer=info.get("manufacturer") or "The Things Network",
+        model=info.get("model") or "LoRaWAN-apparaat",
+    )
+    if info.get("dev_eui"):
+        result["serial_number"] = info["dev_eui"]
+    if info.get("parent"):
+        parent_ident = (DOMAIN, f"{hub.app_id}_{info['parent']}")
+        if "via_device_id" in DeviceInfo.__annotations__:  # HA 2026.x: id van het geregistreerde apparaat
+            registry = dr.async_get(hub.hass)
+            parent = registry.async_get_device_by_identifier(parent_ident, hub.entry.entry_id)
+            if parent is not None:
+                result["via_device_id"] = parent.id
+        else:
+            result["via_device"] = parent_ident
+    return result
 
 
 class TTNHub:
@@ -99,15 +164,22 @@ class TTNHub:
         self._client: mqtt.Client | None = None
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._unsub_timer = None
+        # wordt gezet door __init__ (FlushManager); los te testen zonder
+        self.flush = None
+        self.stored_flush: dict[str, Any] = {}
 
     # ---------- lifecycle ----------
     async def async_start(self) -> None:
         stored = await self._store.async_load()
         if stored:
             self.devices = stored.get("devices", {})
-            self.seen = set(stored.get("seen", [])) | set(self.devices)
+            self.seen = set(stored.get("seen", [])) | {base_device_id(d) for d in self.devices}
+            self.stored_flush = stored.get("flush", {})
         # devices die buiten het filter vallen niet meer bijhouden
         self.devices = {k: v for k, v in self.devices.items() if self.wants(k)}
+        # eerst de UC100's, dan de boxen (via_device moet al bestaan)
+        for device_id in sorted(self.devices, key=lambda d: bool(self.devices[d]["info"].get("parent"))):
+            self._register(device_id)
 
         data = self.entry.data
         self._client = await self.hass.async_add_executor_job(
@@ -174,26 +246,89 @@ class TTNHub:
         if parsed is None:
             return
         device_id, fields, info = parsed
+        f_port = info.pop("f_port", None)
+        payload = info.pop("payload", b"")
         if device_id not in self.seen:
             self.seen.add(device_id)
             self._store.async_delay_save(self._data_to_save, 30)
         if not self.wants(device_id):
             return
 
-        dev = self.devices.setdefault(device_id, {"fields": {}, "info": {}})
-        dev["info"].update({k: v for k, v in info.items() if v})
-        fields["last_seen"] = dt_util.utcnow().isoformat()
-        dev["last_seen"] = fields["last_seen"]
+        # antwoord van een Rada op een schrijfopdracht: geen entiteiten, naar de spoelmodule
+        if f_port == PASSTHROUGH_PORT:
+            if self.flush is not None:
+                self.flush.handle_response(device_id, payload)
+            return
 
+        now = dt_util.utcnow().isoformat()
+        base, boxes = split_box_fields(fields)
+        self._update_device(device_id, base, info, now)
+        for box, box_fields in sorted(boxes.items()):
+            box_info = {
+                "name": f"Rada box {box}",
+                "manufacturer": "Rada",
+                "model": "Outlook Sensor Box",
+                "parent": device_id,
+                "box": box,
+            }
+            self._update_device(box_device_id(device_id, box), box_fields, box_info, now)
+        if self.flush is not None and boxes:
+            self.flush.handle_box_update(device_id, sorted(boxes))
+        self._store.async_delay_save(self._data_to_save, 30)
+
+    @callback
+    def _update_device(
+        self, device_id: str, fields: dict[str, Any], info: dict[str, Any], now: str
+    ) -> None:
+        dev = self.devices.setdefault(device_id, {"fields": {}, "info": {}})
+        old_info = dict(dev["info"])
+        dev["info"].update({k: v for k, v in info.items() if v is not None and v != ""})
+        if dev["info"] != old_info or not dev["fields"]:
+            self._register(device_id)
+        fields = {**fields, "last_seen": now}
+        dev["last_seen"] = now
+        self.set_fields(device_id, fields)
+
+    @callback
+    def _register(self, device_id: str) -> None:
+        """Apparaat in het HA-register zetten voordat entiteiten ernaar verwijzen."""
+        dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry.entry_id, **device_info(self, device_id)
+        )
+
+    @callback
+    def set_fields(self, device_id: str, fields: dict[str, Any]) -> None:
+        """Velden bijwerken en HA laten weten (ook gebruikt door de spoelmodule)."""
+        dev = self.devices.setdefault(device_id, {"fields": {}, "info": {}})
         new_keys = [k for k in fields if k not in dev["fields"]]
         dev["fields"].update(fields)
-
         if new_keys:
             async_dispatcher_send(
                 self.hass, SIGNAL_NEW_FIELDS.format(self.entry.entry_id), device_id, new_keys
             )
         async_dispatcher_send(self.hass, SIGNAL_UPDATE.format(self.entry.entry_id), device_id)
-        self._store.async_delay_save(self._data_to_save, 30)
+
+    async def async_send_downlink(self, device_id: str, port: int, payload: bytes) -> None:
+        """Downlink in de TTN-wachtrij zetten (push). Vereist API-key met recht 'Write downlink'."""
+        if self._client is None or not self.connected:
+            raise ConnectionError("geen verbinding met TTN")
+        message = json.dumps(
+            {
+                "downlinks": [
+                    {
+                        "f_port": port,
+                        "frm_payload": base64.b64encode(payload).decode(),
+                        "priority": "HIGH",
+                    }
+                ]
+            }
+        )
+        client = self._client
+        topic = downlink_topic(self.app_id, device_id)
+        info = await self.hass.async_add_executor_job(client.publish, topic, message, 1)
+        if getattr(info, "rc", 0):
+            raise ConnectionError(f"publiceren mislukt (rc={info.rc})")
+        _LOGGER.debug("Downlink naar %s poort %s: %s", device_id, port, payload.hex())
 
     @callback
     def _async_tick(self, _now) -> None:
@@ -204,8 +339,12 @@ class TTNHub:
 
     @callback
     def wants(self, device_id: str) -> bool:
-        """True als dit device entiteiten mag krijgen (filter leeg = alles)."""
-        return not self.allowed or device_id in self.allowed
+        """True als dit device entiteiten mag krijgen (filter leeg = alles). Boxen volgen hun UC100."""
+        return not self.allowed or base_device_id(device_id) in self.allowed
+
+    @callback
+    def box_devices(self) -> dict[str, dict[str, Any]]:
+        return {k: v for k, v in self.devices.items() if v.get("info", {}).get("box")}
 
     @callback
     def is_fresh(self, device_id: str) -> bool:
@@ -214,4 +353,11 @@ class TTNHub:
         return bool(parsed and dt_util.utcnow() - parsed < self.timeout)
 
     def _data_to_save(self) -> dict[str, Any]:
-        return {"devices": self.devices, "seen": sorted(self.seen)}
+        data = {"devices": self.devices, "seen": sorted(self.seen)}
+        if self.flush is not None:
+            data["flush"] = self.flush.jobs
+        return data
+
+    @callback
+    def async_schedule_save(self) -> None:
+        self._store.async_delay_save(self._data_to_save, 5)

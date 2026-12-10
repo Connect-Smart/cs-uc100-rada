@@ -3,11 +3,11 @@
     "step": {
       "user": {
         "title": "The Things Network",
-        "description": "Connects to TTN MQTT and creates a sensor for every field of the decoded payload (payload formatter in TTN required).",
+        "description": "Connects to TTN MQTT. Every field of the decoded payload becomes an entity; Rada boxes (box_N_ fields) get their own device.",
         "data": {
           "host": "TTN cluster (MQTT host)",
           "app_id": "Application ID",
-          "api_key": "API key (right: Read application traffic)",
+          "api_key": "API key (rights: Read application traffic + Write downlink application traffic)",
           "timeout_hours": "Unavailable after (hours without uplink)"
         }
       }
@@ -27,6 +27,31 @@
         "description": "Choose which TTN devices get entities. Empty = all devices of this application. Devices you remove are deleted from HA.",
         "data": {
           "devices": "Only these devices (TTN device ID)"
+        }
+      },
+      "flush": {
+        "title": "Flushing",
+        "description": "Settings for the 'Start flush' button. Per box (boxes: {boxes}) choose the safety entities: locks must be locked and binary sensors (door, motion) must be off, otherwise flushing does not start and a running flush is stopped. A box without safety entities cannot be flushed from HA.",
+        "data": {
+          "flush_minutes": "Flush duration",
+          "lead_minutes": "Start after (minutes from now)",
+          "setpoint": "Flush temperature (Rada min. 30 °C)",
+          "box_1_safety": "Box 1: safety entities",
+          "box_2_safety": "Box 2: safety entities",
+          "box_3_safety": "Box 3: safety entities",
+          "box_4_safety": "Box 4: safety entities",
+          "box_5_safety": "Box 5: safety entities",
+          "box_6_safety": "Box 6: safety entities",
+          "box_7_safety": "Box 7: safety entities",
+          "box_8_safety": "Box 8: safety entities",
+          "box_9_safety": "Box 9: safety entities",
+          "box_10_safety": "Box 10: safety entities",
+          "box_11_safety": "Box 11: safety entities",
+          "box_12_safety": "Box 12: safety entities",
+          "box_13_safety": "Box 13: safety entities",
+          "box_14_safety": "Box 14: safety entities",
+          "box_15_safety": "Box 15: safety entities",
+          "box_16_safety": "Box 16: safety entities"
         }
       }
     }

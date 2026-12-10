@@ -1,6 +1,6 @@
 {
-  "domain": "ttn_autosensors",
-  "name": "TTN LoRaWAN auto-sensoren",
+  "domain": "cs_uc100_rada",
+  "name": "CS UC100 Rada",
   "codeowners": [
     "@stanbrug"
   ],
@@ -11,6 +11,6 @@
   "requirements": [
     "paho-mqtt>=2.0.0"
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "issue_tracker": "https://github.com/Connect-Smart/cs-uc100-rada/issues"
 }

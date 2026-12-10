@@ -38,7 +38,10 @@ class FieldMeta:
 
 
 # Velden die nooit een entiteit worden.
-IGNORED = {"power_on", "reset_event", "protocol_version", "tsl_version", "history"}
+IGNORED = {
+    "power_on", "reset_event", "protocol_version", "tsl_version", "history",
+    "passthrough_response", "last_change_box",
+}
 
 HOURS = {
     "unit": UnitOfTime.HOURS,
@@ -86,7 +89,14 @@ KNOWN: dict[str, FieldMeta] = {
     "modbus_read_errors": FieldMeta(
         "Modbus leesfouten", icon="mdi:lan-disconnect", state_class=SensorStateClass.MEASUREMENT, category=DIAG
     ),
-    "modbus_failed_fields": FieldMeta("Modbus mislukte velden", icon="mdi:lan-disconnect", category=DIAG),
+    "modbus_failed_fields": FieldMeta("Modbus mislukte boxen", icon="mdi:lan-disconnect", category=DIAG),
+    "modbus_ok": FieldMeta(
+        "Modbus verbinding", platform=BINARY_SENSOR, device_class=BinarySensorDeviceClass.CONNECTIVITY, category=DIAG
+    ),
+    # --- spoelbeurt vanuit HA (flush.py) ---
+    "flush_job": FieldMeta("Spoelbeurt (HA)", icon="mdi:water-sync"),
+    "flush_job_start": FieldMeta("Spoelbeurt starttijd", device_class=SensorDeviceClass.TIMESTAMP),
+    "flush_job_info": FieldMeta("Spoelbeurt info", icon="mdi:information-outline"),
     # --- Milesight UC100 ---
     "firmware_version": FieldMeta("Firmware", category=DIAG),
     "hardware_version": FieldMeta("Hardware", category=DIAG),

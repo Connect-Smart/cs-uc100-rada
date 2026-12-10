@@ -1,4 +1,4 @@
-"""TTN LoRaWAN auto-sensoren: maakt entiteiten aan op basis van decoded_payload."""
+"""CS UC100 Rada: Rada Outlook-boxen via Milesight UC100 en TTN, met spoelknop per box."""
 
 from __future__ import annotations
 
@@ -8,14 +8,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
 from .const import DOMAIN
+from .flush import FlushManager
 from .hub import TTNHub
 
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hub = TTNHub(hass, entry)
     await hub.async_start()
+    hub.flush = FlushManager(hass, hub, entry)
+    hub.flush.async_setup()
     entry.runtime_data = hub
     _remove_filtered_devices(hass, entry, hub)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -26,6 +29,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        entry.runtime_data.flush.async_unload()
         await entry.runtime_data.async_stop()
     return unloaded
 

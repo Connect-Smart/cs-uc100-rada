@@ -7,14 +7,13 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, SIGNAL_NEW_FIELDS, SIGNAL_UPDATE
 from .fields import FieldMeta, meta_for
-from .hub import TTNHub
+from .hub import TTNHub, device_info
 
 
 class TTNFieldEntity(Entity):
@@ -35,14 +34,7 @@ class TTNFieldEntity(Entity):
         self._attr_entity_registry_enabled_default = meta.enabled
         if meta.device_class:
             self._attr_device_class = meta.device_class
-        info = hub.devices.get(device_id, {}).get("info", {})
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{hub.app_id}_{device_id}")},
-            name=device_id,
-            manufacturer=info.get("manufacturer") or "The Things Network",
-            model=info.get("model") or "LoRaWAN-apparaat",
-            serial_number=info.get("dev_eui"),
-        )
+        self._attr_device_info = device_info(hub, device_id)
 
     @property
     def raw_value(self) -> Any:
