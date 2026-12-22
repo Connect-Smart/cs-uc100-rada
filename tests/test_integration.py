@@ -123,12 +123,24 @@ def rada_reply(request: bytes, *, exc: int | None = None, regs: list[int] | None
     return frame(request[:6])  # FC06: echo, FC16: slave fc adres aantal
 
 
-def auto_reply(hass, entry, client, answer):
-    """Laat de 'Rada' antwoorden op elke pass-through-downlink: answer(request) -> bytes | None."""
+CONFIG = [0, 300, 5, 0, 1, 2, 0, 0]      # echte reg 49-56: desinfectie uit voor beide tappunten
+CONFIG_ON = [2, 300, 5, 0, 1, 2, 0, 2]
+ENABLE = [RADA.read_outlet_config(1), RADA.write_outlet_config(1, CONFIG_ON)]
+
+
+def auto_reply(hass, entry, client, answer, config=CONFIG):
+    """Laat de 'Rada' antwoorden op elke pass-through-downlink: answer(request) -> bytes | None.
+
+    Lezen en schrijven van reg 49-56 gaat vanzelf goed; met config=None loopt ook dat via answer.
+    """
     def publish(topic, message, qos=0):
         d = json.loads(message)["downlinks"][0]
         if d["f_port"] == 10:
-            reply = answer(base64.b64decode(d["frm_payload"]))
+            req = base64.b64decode(d["frm_payload"])
+            if config is not None and req[1:4] in (b"\x03\x00\x31", b"\x10\x00\x31"):
+                reply = rada_reply(req, regs=config)
+            else:
+                reply = answer(req)
             if reply is not None:
                 hass.loop.call_soon_threadsafe(
                     entry.runtime_data.async_handle_uplink,
@@ -158,10 +170,10 @@ async def test_disinfect_cycle(hass, freezer):
 
     await press(hass, 1, "starten")
     downs = sent(client)
-    # Arm en Trigger als twee losse opdrachten: 01 06 0132 6172 en 01 06 0133 5452
+    # eerst aanzetten, dan Arm en Trigger als twee losse opdrachten: 01 06 0132 6172 en 01 06 0133 5452
     topic = "v3/klant-legionella@ttn/devices/uc100-rada/down/push"
-    assert downs == [(topic, 10, RADA.arm(1)), (topic, 10, RADA.trigger(1))]
-    assert downs[0][2][:-2].hex() == "010601326172" and downs[1][2][:-2].hex() == "010601335452"
+    assert downs == [(topic, 10, f) for f in [*ENABLE, RADA.arm(1), RADA.trigger(1)]]
+    assert downs[2][2][:-2].hex() == "010601326172" and downs[3][2][:-2].hex() == "010601335452"
     assert state(hass, "desinfectie_ha") == "geaccepteerd"
 
     with pytest.raises(HomeAssistantError, match="loopt al"):
@@ -184,13 +196,13 @@ async def test_disinfect_cycle(hass, freezer):
     assert state(hass, "desinfectie_ha") == "klaar"
     assert state(hass, "resultaat_thermische_desinfectie") == "PASS"
     assert state(hass, "laatste_thermische_desinfectie") == "2026-12-10T09:30:00+00:00"
-    assert len(sent(client)) == 3
+    assert len(sent(client)) == 5
 
     # niets meer gepland
     freezer.move_to("2026-12-10 12:00:00+00:00")
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    assert len(sent(client)) == 3
+    assert len(sent(client)) == 5
 
 
 async def test_disinfect_check_without_status(hass, freezer):
@@ -237,7 +249,7 @@ async def test_disinfect_trailing_frame(hass):
     auto_reply(hass, entry, client, lambda req: rada_reply(req, exc=3) + extra)
     with pytest.raises(HomeAssistantError, match="Modbus-fout 3"):
         await press(hass, 1, "starten")
-    assert [d[2] for d in sent(client)] == [RADA.arm(1)]  # Arm geweigerd: geen Trigger
+    assert [d[2] for d in sent(client)] == [*ENABLE, RADA.arm(1)]  # Arm geweigerd: geen Trigger
 
     auto_reply(hass, entry, client, lambda req: rada_reply(req) + extra)
     await press(hass, 1, "starten")
@@ -251,7 +263,7 @@ async def test_disinfect_late_arm_no_trigger(hass, monkeypatch):
     auto_reply(hass, entry, client, rada_reply)
     with pytest.raises(HomeAssistantError, match="Trigger daarom niet verstuurd"):
         await press(hass, 1, "starten")
-    assert [d[2] for d in sent(client)] == [RADA.arm(1)]
+    assert [d[2] for d in sent(client)] == [*ENABLE, RADA.arm(1)]
     assert state(hass, "desinfectie_ha") == "mislukt"
 
 
@@ -275,20 +287,57 @@ async def test_disinfect_abort_during_start(hass):
     entry, client = await setup_box(hass)
     auto_reply(hass, entry, client, lambda req: rada_reply(req) if req == RADA.abort(1) else None)
     task = hass.async_create_task(press(hass, 1, "starten"))
-    await wait_sent(client, 1)
+    await wait_sent(client, 3)
     async with asyncio.timeout(5):
         await press(hass, 1, "afbreken")
     entry.runtime_data.async_handle_uplink(uplink({}, f_port=10, payload=rada_reply(RADA.arm(1))))
     with pytest.raises(HomeAssistantError, match="afgebroken voordat Trigger"):
         await asyncio.wait_for(task, 5)
-    assert [d[2] for d in sent(client)] == [RADA.arm(1), RADA.abort(1)]
+    assert [d[2] for d in sent(client)] == [*ENABLE, RADA.arm(1), RADA.abort(1)]
     assert state(hass, "desinfectie_ha") == "afgebroken"
 
 
-async def test_disinfect_refused_and_abort(hass, freezer, monkeypatch):
+async def test_disinfect_abort_during_enable(hass):
+    """Afbreken tijdens het aanzetten: geen schrijfopdracht, geen Arm en geen Trigger meer."""
+    entry, client = await setup_box(hass)
+    auto_reply(hass, entry, client, lambda req: rada_reply(req) if req == RADA.abort(1) else None, config=None)
+    task = hass.async_create_task(press(hass, 1, "starten"))
+    await wait_sent(client, 1)
+    async with asyncio.timeout(5):
+        await press(hass, 1, "afbreken")
+    entry.runtime_data.async_handle_uplink(uplink({}, f_port=10, payload=rada_reply(ENABLE[0], regs=CONFIG)))
+    with pytest.raises(HomeAssistantError, match="afgebroken voordat Trigger"):
+        await asyncio.wait_for(task, 5)
+    assert [d[2] for d in sent(client)] == [ENABLE[0], RADA.abort(1)]
+    assert state(hass, "desinfectie_ha") == "afgebroken"
+
+
+async def test_disinfect_enable(hass):
+    """Aanzetten verandert alleen bit 1, slaat over als het al aan staat, en stopt de start bij een fout."""
+    entry, client = await setup_box(hass)
+
+    # box 9 heeft een eigen looptijd (600 s); bit 0 (spoelen) blijft staan
+    assert RADA.with_disinfection([1, 600, 5, 0, 1, 2, 0, 0]) == (3, 600, 5, 0, 1, 2, 0, 2)
+    assert RADA.write_outlet_config(1, CONFIG_ON).hex() == "011000310008100002012c0005000000010002000000027489"
+
+    # geweigerd: geen Arm
+    auto_reply(hass, entry, client, lambda req: rada_reply(req, regs=CONFIG, exc=3 if req[1] == 0x10 else None), config=None)
+    with pytest.raises(HomeAssistantError, match="desinfectie aanzetten mislukt: Modbus-fout 3"):
+        await press(hass, 1, "starten")
+    assert [d[2] for d in sent(client)] == ENABLE
+    assert state(hass, "desinfectie_ha") == "mislukt"
+
+    # staat al aan: niet opnieuw schrijven
+    client.publish.reset_mock()
+    auto_reply(hass, entry, client, rada_reply, config=CONFIG_ON)
+    await press(hass, 1, "starten")
+    assert [d[2] for d in sent(client)] == [ENABLE[0], RADA.arm(1), RADA.trigger(1)]
+    assert state(hass, "desinfectie_ha") == "geaccepteerd"
+
+
+async def test_disinfect_refused_and_abort(hass, monkeypatch):
+    # geen freezer: met een stilstaande klok loopt REQUEST_TIMEOUT nooit af
     monkeypatch.setattr(DISINFECT, "REQUEST_TIMEOUT", 0.3)
-    await hass.config.async_set_time_zone("Europe/Amsterdam")
-    freezer.move_to("2026-12-10 09:00:00+00:00")
     entry, client = await setup(hass)
     entry.runtime_data.async_handle_uplink(uplink(DECODED))
     await hass.async_block_till_done()
@@ -304,7 +353,7 @@ async def test_disinfect_refused_and_abort(hass, freezer, monkeypatch):
     n = len(sent(client))
     with pytest.raises(HomeAssistantError, match="geen antwoord"):
         await press(hass, 1, "starten")
-    assert len(sent(client)) == n + 1
+    assert len(sent(client)) == n + 3  # lezen, aanzetten, Arm
 
     # afbreken mag altijd: reg 308
     auto_reply(hass, entry, client, lambda req: rada_reply(req))

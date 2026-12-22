@@ -4,7 +4,9 @@ Bewust zonder veiligheidscontroles: die regelt de gebruiker zelf in HA-automatis
 (bijvoorbeeld de knop 'Desinfectie afbreken' laten drukken als de deur opengaat).
 De Rada zelf breekt af bij beweging op zijn eigen PIR, te lage temperatuur of een storing.
 
-Werking (Rada Modbus-gids 1220450-W2-B, nog niet op locatie getest):
+Werking (Rada Modbus-gids 1220450-W2-B; op 22-12-2026 geslaagd op box 11 met alleen Arm en Trigger):
+0. Aanzetten: reg 49-56 lezen en met bit 1 van reg 49 en 56 aan terugschrijven, vlak voor elke start.
+   De Rada bevestigt die instelling wel, maar zet hem daarna zelf weer uit (gezien op box 1-4, 10 en 11).
 1. Start: Arm (reg 306 = 0x6172), wachten op de bevestiging, dan pas Trigger (reg 307 = 0x5452).
    De Rada eist max. 10 s ertussen: komt de bevestiging te laat, dan wordt Trigger niet verstuurd.
    Niet samen in één FC16-opdracht: die bevestigde de Rada wel, maar er startte niets (box 11, 22-12-2026).
@@ -30,10 +32,13 @@ from homeassistant.util import dt as dt_util
 from .hub import TTNHub
 from .rada import (
     FC_READ_HOLDING,
+    FC_WRITE_MULTIPLE,
     FC_WRITE_SINGLE,
+    OUTLET_CONFIG_COUNT,
     PASSTHROUGH_PORT,
     REG_ABORT,
     REG_ARM,
+    REG_OUTLET_CONFIG,
     REG_TRIGGER,
     VALVE_DISINFECTION,
     Response,
@@ -42,8 +47,11 @@ from .rada import (
     decode_date,
     parse_responses,
     read_disinfection_log,
+    read_outlet_config,
     read_valve_status,
     trigger,
+    with_disinfection,
+    write_outlet_config,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -118,11 +126,11 @@ class DisinfectionManager:
         confirmed = True
         try:
             async with self._lock(parent):
+                await self._enable(job)
                 sent = self.hass.loop.time()
                 await self._exchange(parent, [(arm(box), FC_WRITE_SINGLE, REG_ARM)])
                 waited = self.hass.loop.time() - sent
-                if job.get("cancel"):
-                    raise RadaError("afgebroken voordat Trigger verstuurd was")
+                self._check_cancel(job)
                 if waited > ARM_WINDOW:
                     raise RadaError(f"Arm pas na {waited:.0f} s bevestigd, Trigger daarom niet verstuurd")
                 try:
@@ -147,6 +155,29 @@ class DisinfectionManager:
         # status 6 kan al binnen zijn terwijl HA nog op de bevestiging wachtte
         if self.hub.devices[dev_id]["fields"].get("valve_status_code") == VALVE_DISINFECTION:
             self._status(dev_id, VALVE_DISINFECTION)
+
+    @staticmethod
+    def _check_cancel(job: dict[str, Any]) -> None:
+        if job.get("cancel"):
+            raise RadaError("afgebroken voordat Trigger verstuurd was")
+
+    async def _enable(self, job: dict[str, Any]) -> None:
+        """Desinfectie toestaan voor tappunt 1 en 2; de overige instellingen gaan ongewijzigd terug."""
+        box, parent = job["box"], job["parent"]
+        try:
+            resp = (await self._exchange(parent, [(read_outlet_config(box), FC_READ_HOLDING, None)]))[0]
+            self._check_cancel(job)
+            if len(resp.values) != OUTLET_CONFIG_COUNT:
+                raise RadaError(f"onverwacht antwoord op reg {REG_OUTLET_CONFIG}")
+            config = with_disinfection(resp.values)
+            if config == tuple(resp.values):
+                return
+            await self._exchange(parent, [(write_outlet_config(box, config), FC_WRITE_MULTIPLE, REG_OUTLET_CONFIG)])
+        except RadaError as err:
+            if job.get("cancel"):
+                raise
+            raise RadaError(f"desinfectie aanzetten mislukt: {err}") from err
+        self._check_cancel(job)
 
     async def async_abort(self, dev_id: str, reason: str = "handmatig afgebroken") -> None:
         """Altijd toegestaan, ook als de desinfectie niet vanuit HA gestart is.

@@ -6,6 +6,7 @@ Bron: "Guide to Rada Outlook Modbus Networking" 1220450-W2-B.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import struct
@@ -14,6 +15,9 @@ import struct
 PASSTHROUGH_PORT = 10
 
 REG_VALVE_STATUS = 4          # 6 = thermische desinfectie actief
+REG_OUTLET_CONFIG = 49        # 49-56: tappunt 1 en 2; in 49 en 56: bit 0 = spoelen, bit 1 = desinfectie toegestaan
+OUTLET_CONFIG_COUNT = 8
+DISINFECTION_ENABLED = 0x0002
 REG_DISINFECTION_LOG = 156    # 156-157 datum/tijd, 158 gebruiker, 159 resultaat (0 FAIL, 1 PASS)
 REG_ARM = 306                 # schrijf 0x6172
 REG_TRIGGER = 307             # schrijf 0x5452, binnen 10 s na Arm, als aparte opdracht
@@ -51,7 +55,25 @@ def write_single(slave: int, address: int, value: int) -> bytes:
     return _frame(struct.pack(">BBHH", slave, FC_WRITE_SINGLE, address, value & 0xFFFF))
 
 
+def write_multiple(slave: int, address: int, values: Sequence[int]) -> bytes:
+    body = struct.pack(">BBHHB", slave, FC_WRITE_MULTIPLE, address, len(values), 2 * len(values))
+    return _frame(body + struct.pack(f">{len(values)}H", *values))
+
+
 # ---------- thermische desinfectie ----------
+def read_outlet_config(slave: int) -> bytes:
+    return read_holding(slave, REG_OUTLET_CONFIG, OUTLET_CONFIG_COUNT)
+
+
+def with_disinfection(config: Sequence[int]) -> tuple[int, ...]:
+    """Reg 49-56 met desinfectie aan voor tappunt 1 en 2; al het andere blijft gelijk."""
+    return (config[0] | DISINFECTION_ENABLED, *config[1:-1], config[-1] | DISINFECTION_ENABLED)
+
+
+def write_outlet_config(slave: int, config: Sequence[int]) -> bytes:
+    return write_multiple(slave, REG_OUTLET_CONFIG, config)
+
+
 def arm(slave: int) -> bytes:
     return write_single(slave, REG_ARM, ARM_VALUE)
 

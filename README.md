@@ -84,9 +84,12 @@ status **Desinfectie (HA)** + info, **Laatste thermische desinfectie** en **Resu
 de knop *Desinfectie afbreken* laten drukken als de deur opengaat of er beweging is. De Rada breekt zelf af bij
 beweging op zijn eigen PIR, te lage temperatuur, een storing of stroomuitval.
 
-Eenmalig door de installateur (Rada-tool): desinfectie aan (reg 28 bit 1, en bit 1 van reg 49 én 56 voor tappunt 1 en 2), type en waarden (reg 93, 95-99),
+Eenmalig door de installateur (Rada-tool): desinfectie aan (hoofdschakelaar reg 28 bit 1), type en waarden (reg 93, 95-99),
 PIR per Sensor Box aangesloten. Volgens de gids moet de mengkraan UIT staan en zijn de tappunten 15 min niet gebruikt.
 
+0. **Aanzetten (sinds 0.4.3, gebeurt vanzelf bij elke start):** HA leest reg 49-56 en schrijft ze terug met bit 1 (desinfectie
+   toegestaan) aan in reg 49 en 56, voor tappunt 1 en 2. De rest blijft gelijk. Lukt dit niet, dan volgt er geen Arm.
+   Blijvend aanzetten werkt via Modbus niet: de Rada bevestigt het, maar zet het zelf weer uit (gezien op box 1-4, 10 en 11).
 1. **Starten:** eerst Arm (reg 306 = 0x6172), wachten op de bevestiging, dan pas Trigger (reg 307 = 0x5452). De Rada eist
    max. 10 s ertussen: komt de bevestiging van Arm later dan 7 s, dan wordt Trigger niet verstuurd en geeft de knop een fout.
    Status *geaccepteerd* betekent alleen dat de Rada de opdracht aannam; pas *bezig* betekent dat de desinfectie loopt.
@@ -96,16 +99,15 @@ PIR per Sensor Box aangesloten. Volgens de gids moet de mengkraan UIT staan en z
 4. **Afbreken:** reg 308 (altijd mogelijk, ook als de desinfectie niet vanuit HA gestart is).
    **Daarna kan er heet water in de leidingen staan.**
 
-Downlinks per desinfectie: 2-3 (start, resultaat, soms status). TTN fair use ~10 per dag per device (alle 11 boxen samen).
+Downlinks per desinfectie: 5-6 (lezen, aanzetten, Arm, Trigger, resultaat, soms status). TTN fair use ~10 per dag per device (alle 11 boxen samen).
 
 ## 5. Risico's en open punten
 
-- **Desinfectie is op locatie nog niet gelukt.** Eerste proef (box 11, 22-12-2026): de Rada weigerde Arm + Trigger in één FC16-opdracht
-  met Modbus-fout 3 (ongeldige waarde). De mengkraan ging 13 s eerder op "pauze"; volgens de gids moet hij UIT staan en is
-  desinfectie na "pauze" 15 min geblokkeerd. Ook stond desinfectie uit voor beide tappunten (reg 49 en 56 = 0; reg 28 bit 1 stond aan).
-  De UC100 plakte er een foutframe van adres 0 achter, waardoor HA het antwoord niet herkende; opgelost in 0.4.1.
-- Niet getest: de terugval op losse Arm en Trigger (krap binnen 10 s via LoRa), en of reg 308 waarde 1 accepteert (de gids noemt geen waarde).
-  Volgende proef met één box en iemand erbij.
+- **Desinfectie vanuit HA is één keer op locatie gelukt:** box 11, 22-12-2026, 14:03-14:22, resultaat PASS (0.4.2, losse Arm en Trigger).
+- **Nog niet opgelost:** box 10 weigerde Arm die dag twee keer met Modbus-fout 3 (ongeldige waarde). Box 11 weigerde de eerste keer ook,
+  maar accepteerde een minuut later wel. Oorzaak onbekend: desinfectie die uit stond, of de sleutelschakelaar die de PIR overbrugt.
+- Het aanzetten vlak voor de start (0.4.3) is nog niet op locatie getest. Reg 308 (afbreken) ook niet; de gids noemt geen waarde, HA stuurt 1.
+- Desinfectie na "pauze" of watergebruik is volgens de gids 15 min geblokkeerd.
 - Pass-through-antwoord op poort 10 is getest (lezen van box 1, ~3 s heen en terug).
 - **Airtime:** rapport van 11 boxen is ~220 bytes (~0,4 s bij SF7). Interval niet korter dan 30 min (TTN fair use 30 s/dag).
 - Thermische desinfectie levert vol heet water op alle tappunten. Veiligheid (kamer leeg en op slot) zit niet in de integratie
