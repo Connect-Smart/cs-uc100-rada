@@ -48,7 +48,7 @@ python3 tools/uc100_downlinks.py --boxes 11 --full      # indeling voor 11 boxen
 Verstuur de hex-regels in volgorde via TTN: device → Messaging → Schedule downlink, FPort 85, Bytes, **Push to downlink queue**.
 Max. 51 bytes per downlink; `--boxes 11 --full` geeft 16 downlinks (eenmalig, TTN fair use is ~10 per dag).
 Getest op firmware 01.01: kanaalconfig, little-endian adres, 64-bit kanaal (reg 290-293) en adresscan met 11 boxen.
-**Niet getest:** IF-THEN-meldregels (f97d) en pass-through.
+Meldregels (IF-THEN, f97d) werken op locatie: box 11 meldde op 22-12-2026 "aan", "pauze" en "spoelen" buiten het halfuurrapport om.
 
 ## 3. TTN
 
@@ -84,7 +84,7 @@ status **Desinfectie (HA)** + info, **Laatste thermische desinfectie** en **Resu
 de knop *Desinfectie afbreken* laten drukken als de deur opengaat of er beweging is. De Rada breekt zelf af bij
 beweging op zijn eigen PIR, te lage temperatuur, een storing of stroomuitval.
 
-Eenmalig door de installateur (Rada-tool): desinfectie aan (reg 28 bit 1 en reg 49 bit 1), type en waarden (reg 93, 95-99),
+Eenmalig door de installateur (Rada-tool): desinfectie aan (reg 28 bit 1, en bit 1 van reg 49 én 56 voor tappunt 1 en 2), type en waarden (reg 93, 95-99),
 PIR per Sensor Box aangesloten. Volgens de gids moet de mengkraan UIT staan en zijn de tappunten 15 min niet gebruikt.
 
 1. **Starten:** Arm (reg 306 = 0x6172) en Trigger (reg 307 = 0x5452) in één schrijfopdracht (FC16, 1 downlink).
@@ -99,9 +99,12 @@ Downlinks per desinfectie: 2-3 (start, resultaat, soms status). TTN fair use ~10
 
 ## 5. Risico's en open punten
 
-- **Desinfectieknoppen zijn nog niet op locatie getest.** Gebouwd volgens de Rada-gids; eerste proef met één box en iemand erbij.
-- Aannames: Arm + Trigger in één FC16-opdracht wordt geaccepteerd (anders terugval op twee losse, krap binnen 10 s via LoRa);
-  reg 308 accepteert waarde 1 (de gids noemt geen waarde).
+- **Desinfectie is op locatie nog niet gelukt.** Eerste proef (box 11, 22-12-2026): de Rada weigerde Arm + Trigger in één FC16-opdracht
+  met Modbus-fout 3 (ongeldige waarde). De mengkraan ging 13 s eerder op "pauze"; volgens de gids moet hij UIT staan en is
+  desinfectie na "pauze" 15 min geblokkeerd. Ook stond desinfectie uit voor beide tappunten (reg 49 en 56 = 0; reg 28 bit 1 stond aan).
+  De UC100 plakte er een foutframe van adres 0 achter, waardoor HA het antwoord niet herkende; opgelost in 0.4.1.
+- Niet getest: de terugval op losse Arm en Trigger (krap binnen 10 s via LoRa), en of reg 308 waarde 1 accepteert (de gids noemt geen waarde).
+  Volgende proef met één box en iemand erbij.
 - Pass-through-antwoord op poort 10 is getest (lezen van box 1, ~3 s heen en terug).
 - **Airtime:** rapport van 11 boxen is ~220 bytes (~0,4 s bij SF7). Interval niet korter dan 30 min (TTN fair use 30 s/dag).
 - Thermische desinfectie levert vol heet water op alle tappunten. Veiligheid (kamer leeg en op slot) zit niet in de integratie

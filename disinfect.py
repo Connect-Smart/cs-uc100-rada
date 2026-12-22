@@ -40,7 +40,7 @@ from .rada import (
     arm,
     arm_and_trigger,
     decode_date,
-    parse_response,
+    parse_responses,
     read_disinfection_log,
     read_valve_status,
     trigger,
@@ -174,19 +174,26 @@ class DisinfectionManager:
 
     @callback
     def handle_response(self, parent: str, payload: bytes) -> None:
-        """Antwoord van een Rada via pass-through (fPort 10)."""
-        resp = parse_response(payload)
-        if resp is None:
+        """Antwoord(en) van een Rada via pass-through (fPort 10)."""
+        responses = parse_responses(payload)
+        if not responses:
             _LOGGER.warning("Ongeldig pass-through-antwoord van %s: %s", parent, payload.hex())
             return
+        for resp in responses:
+            if not self._resolve(parent, resp):
+                _LOGGER.debug("Onverwacht pass-through-antwoord van %s: %s in %s", parent, resp, payload.hex())
+
+    @callback
+    def _resolve(self, parent: str, resp: Response) -> bool:
+        """Antwoord koppelen aan de eerste wachtende opdracht die erbij past."""
         for slave, fc, address, fut in self._pending.get(parent, []):
             if fut.done() or slave != resp.slave or fc != resp.function:
                 continue
             if address is not None and resp.address is not None and address != resp.address:
                 continue
             fut.set_result(resp)
-            return
-        _LOGGER.debug("Onverwacht pass-through-antwoord van %s: %s", parent, payload.hex())
+            return True
+        return False
 
     # ---------- terugmelding ----------
     @callback

@@ -219,6 +219,20 @@ async def test_disinfect_fallback_and_check(hass, freezer):
     assert state(hass, "desinfectie_ha") == "bezig"
 
 
+async def test_disinfect_fallback_with_trailing_frame(hass, freezer):
+    """Echt gedrag box 11 (22-12-2026): na het antwoord volgt nog een foutframe van adres 0."""
+    freezer.move_to("2026-12-22 10:45:28+00:00")
+    entry, client = await setup(hass)
+    entry.runtime_data.async_handle_uplink(uplink(DECODED))
+    await hass.async_block_till_done()
+    extra = bytes.fromhex("0080035001")
+    auto_reply(hass, entry, client, lambda req: rada_reply(req, exc=3 if req[1] == 0x10 else None) + extra)
+
+    await press(hass, 1, "starten")
+    assert [d[2] for d in sent(client)] == [RADA.arm_and_trigger(1), RADA.arm(1), RADA.trigger(1)]
+    assert state(hass, "desinfectie_ha") == "gestart"
+
+
 async def test_disinfect_refused_and_abort(hass, freezer):
     await hass.config.async_set_time_zone("Europe/Amsterdam")
     freezer.move_to("2026-12-10 09:00:00+00:00")
@@ -295,15 +309,23 @@ def test_rada_frames():
     assert RADA.encode_date(datetime(2013, 10, 4, 11, 28)) == 0x0D04A2B0  # voorbeeld uit de Rada-gids
     assert RADA.decode_date(0x0D04A2B0) == datetime(2013, 10, 4, 11, 28)
     assert RADA.decode_date(0) is None
-    r = RADA.parse_response(RADA.write_single(5, 4, 0))
+    (r,) = RADA.parse_responses(RADA.write_single(5, 4, 0))
     assert (r.slave, r.function, r.address, r.exception) == (5, 6, 4, None)
-    assert RADA.parse_response(rada_reply(RADA.read_holding(1, 29, 1), regs=[410])).values == (410,)
+    assert RADA.parse_responses(rada_reply(RADA.read_holding(1, 29, 1), regs=[410]))[0].values == (410,)
     # echt antwoord van box 1 op locatie (reg 280-291)
     real = bytes.fromhex("0103180001000300780140030c003c00000c561a0ac3ec1a0ac30c9df5")
-    assert RADA.parse_response(real).values[:6] == (1, 3, 120, 320, 780, 60)
+    assert RADA.parse_responses(real)[0].values[:6] == (1, 3, 120, 320, 780, 60)
     exc = frame(bytes([5, 0x90, 3]))
-    assert RADA.parse_response(exc).exception == 3
-    assert RADA.parse_response(b"\x05\x90\x03\x00\x00") is None  # foute CRC
+    assert RADA.parse_responses(exc)[0].exception == 3
+    assert RADA.parse_responses(b"\x05\x90\x03\x00\x00") == []  # foute CRC
+    # echt antwoord van box 11 op de startopdracht: weigering + los foutframe van adres 0
+    refused = RADA.parse_responses(bytes.fromhex("0b90032c030080035001"))
+    assert [(x.slave, x.function, x.exception) for x in refused] == [(11, 0x10, 3), (0, 0, 3)]
+    # Arm en Trigger samen in één uplink; afgekapt of beschadigd vervolg telt niet mee
+    both = RADA.arm(11) + RADA.trigger(11)
+    assert [x.address for x in RADA.parse_responses(both)] == [306, 307]
+    assert [x.address for x in RADA.parse_responses(both[:-1])] == [306]
+    assert RADA.parse_responses(real[:-1]) == []
 
 
 def test_downlink_generator():

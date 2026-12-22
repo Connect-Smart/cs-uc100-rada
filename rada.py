@@ -113,16 +113,41 @@ class Response:
     values: tuple[int, ...] = ()   # FC03: gelezen registers
 
 
-def parse_response(data: bytes) -> Response | None:
-    """Antwoord van een Rada (via UC100 pass-through). None = geen geldig frame."""
-    if len(data) < 5 or crc16(data[:-2]) != struct.unpack("<H", data[-2:])[0]:
-        return None
-    slave, fc = data[0], data[1]
+def _frame_length(data: bytes) -> int:
+    """Lengte van het eerste antwoordframe, afgeleid van de functiecode."""
+    fc = data[1]
     if fc & 0x80:
-        return Response(slave, fc & 0x7F, exception=data[2])
-    if fc in (FC_WRITE_SINGLE, FC_WRITE_MULTIPLE) and len(data) >= 8:
-        return Response(slave, fc, address=struct.unpack(">H", data[2:4])[0])
-    if fc == FC_READ_HOLDING and len(data) >= 5 + data[2]:
-        n = data[2] // 2
-        return Response(slave, fc, values=struct.unpack(f">{n}H", data[3 : 3 + 2 * n]))
+        return 5
+    if fc in (FC_WRITE_SINGLE, FC_WRITE_MULTIPLE):
+        return 8
+    if fc == FC_READ_HOLDING:
+        return 5 + data[2]
+    return len(data)
+
+
+def parse_responses(data: bytes) -> list[Response]:
+    """Alle antwoorden in één pass-through-uplink. Leeg = geen geldig frame.
+
+    De UC100 kan meerdere frames achter elkaar sturen, bijv. 0b90032c03 + 0080035001 (box 11, 22-12-2026).
+    Lezen stopt bij het eerste ongeldige frame.
+    """
+    out: list[Response] = []
+    while len(data) >= 5:
+        n = _frame_length(data)
+        frame, data = data[:n], data[n:]
+        if len(frame) < n or crc16(frame[:-2]) != struct.unpack("<H", frame[-2:])[0]:
+            break
+        out.append(_parse_frame(frame))
+    return out
+
+
+def _parse_frame(frame: bytes) -> Response:
+    slave, fc = frame[0], frame[1]
+    if fc & 0x80:
+        return Response(slave, fc & 0x7F, exception=frame[2])
+    if fc in (FC_WRITE_SINGLE, FC_WRITE_MULTIPLE):
+        return Response(slave, fc, address=struct.unpack(">H", frame[2:4])[0])
+    if fc == FC_READ_HOLDING:
+        n = frame[2] // 2
+        return Response(slave, fc, values=struct.unpack(f">{n}H", frame[3 : 3 + 2 * n]))
     return Response(slave, fc)
