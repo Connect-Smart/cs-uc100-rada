@@ -87,9 +87,10 @@ beweging op zijn eigen PIR, te lage temperatuur, een storing of stroomuitval.
 Eenmalig door de installateur (Rada-tool): desinfectie aan (reg 28 bit 1, en bit 1 van reg 49 én 56 voor tappunt 1 en 2), type en waarden (reg 93, 95-99),
 PIR per Sensor Box aangesloten. Volgens de gids moet de mengkraan UIT staan en zijn de tappunten 15 min niet gebruikt.
 
-1. **Starten:** Arm (reg 306 = 0x6172) en Trigger (reg 307 = 0x5452) in één schrijfopdracht (FC16, 1 downlink).
-   Weigert de Rada dat met een Modbus-fout, dan twee losse opdrachten direct na elkaar (de Rada eist max. 10 s ertussen).
-   Weigert de Rada ook die, of komt er binnen 45 s geen antwoord, dan geeft de knop een foutmelding.
+1. **Starten:** eerst Arm (reg 306 = 0x6172), wachten op de bevestiging, dan pas Trigger (reg 307 = 0x5452). De Rada eist
+   max. 10 s ertussen: komt de bevestiging van Arm later dan 7 s, dan wordt Trigger niet verstuurd en geeft de knop een fout.
+   Status *geaccepteerd* betekent alleen dat de Rada de opdracht aannam; pas *bezig* betekent dat de desinfectie loopt.
+   (Tot 0.4.1 gingen Arm en Trigger in één FC16-opdracht: box 11 bevestigde die op 22-12-2026, maar er startte niets.)
 2. **Bezig:** mengkraan-status 6 (via de melding-bij-verandering). Na 5 min nog geen status 6: HA leest reg 4 zelf uit.
 3. **Klaar:** status niet meer 6 → na 1 min leest HA reg 156-159 (datum + PASS/FAIL). Na 90 min in elk geval.
 4. **Afbreken:** reg 308 (altijd mogelijk, ook als de desinfectie niet vanuit HA gestart is).

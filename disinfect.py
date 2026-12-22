@@ -5,8 +5,9 @@ Bewust zonder veiligheidscontroles: die regelt de gebruiker zelf in HA-automatis
 De Rada zelf breekt af bij beweging op zijn eigen PIR, te lage temperatuur of een storing.
 
 Werking (Rada Modbus-gids 1220450-W2-B, nog niet op locatie getest):
-1. Start: Arm (reg 306 = 0x6172) en Trigger (reg 307 = 0x5452) in één schrijfopdracht (FC16).
-   Weigert de Rada dat, dan twee losse opdrachten direct na elkaar (de Rada eist max. 10 s ertussen).
+1. Start: Arm (reg 306 = 0x6172), wachten op de bevestiging, dan pas Trigger (reg 307 = 0x5452).
+   De Rada eist max. 10 s ertussen: komt de bevestiging te laat, dan wordt Trigger niet verstuurd.
+   Niet samen in één FC16-opdracht: die bevestigde de Rada wel, maar er startte niets (box 11, 22-12-2026).
 2. Bezig: mengkraan-status 6 (komt binnen via de melding-bij-verandering van de UC100).
    Na 5 min nog geen status 6: HA leest reg 4 zelf uit.
 3. Klaar: status niet meer 6 -> HA leest reg 156-159 (datum en PASS/FAIL).
@@ -29,16 +30,15 @@ from homeassistant.util import dt as dt_util
 from .hub import TTNHub
 from .rada import (
     FC_READ_HOLDING,
-    FC_WRITE_MULTIPLE,
     FC_WRITE_SINGLE,
     PASSTHROUGH_PORT,
+    REG_ABORT,
     REG_ARM,
     REG_TRIGGER,
     VALVE_DISINFECTION,
     Response,
     abort,
     arm,
-    arm_and_trigger,
     decode_date,
     parse_responses,
     read_disinfection_log,
@@ -49,11 +49,12 @@ from .rada import (
 _LOGGER = logging.getLogger(__name__)
 
 STARTING, STARTED, RUNNING, FINISHING, DONE, FAILED, ABORTED = (
-    "starten", "gestart", "bezig", "afronden", "klaar", "mislukt", "afgebroken",
+    "starten", "geaccepteerd", "bezig", "afronden", "klaar", "mislukt", "afgebroken",
 )
 ACTIVE = {STARTING, STARTED, RUNNING, FINISHING}
 
 REQUEST_TIMEOUT = 45                    # s, antwoord via LoRa kwam op locatie binnen ~3 s
+ARM_WINDOW = 7                          # s, langer op Arm gewacht: Trigger haalt de 10 s van de Rada niet meer
 CHECK_AFTER = timedelta(minutes=5)      # nog geen status 6: zelf reg 4 uitlezen
 RESULT_DELAY = timedelta(minutes=1)     # na einde even wachten tot de Rada het logboek schrijft
 MAX_DURATION = timedelta(minutes=90)    # daarna in elk geval het resultaat uitlezen
@@ -64,6 +65,10 @@ MODBUS_ERRORS = {1: "ongeldige functie", 2: "ongeldig register", 3: "ongeldige w
 
 class RadaError(HomeAssistantError):
     """Opdracht naar de Rada mislukt (geen antwoord, Modbus-fout of geen verbinding)."""
+
+
+class RadaTimeout(RadaError):
+    """Geen antwoord: onbekend of de Rada de opdracht heeft uitgevoerd."""
 
 
 class DisinfectionManager:
@@ -110,35 +115,50 @@ class DisinfectionManager:
             "start": dt_util.utcnow().isoformat(), "info": "opdracht verstuurd",
         }
         self._publish(dev_id)
+        confirmed = True
         try:
-            try:
-                await self._request(parent, [(arm_and_trigger(box), FC_WRITE_MULTIPLE, REG_ARM)])
-                job["method"] = "FC16"
-            except RadaError as err:
-                if "Modbus-fout" not in str(err):
-                    raise
-                # Rada accepteert 306-307 niet in één keer: Arm en Trigger direct na elkaar
-                _LOGGER.info("Box %s: %s, opnieuw met losse Arm en Trigger", box, err)
-                await self._request(
-                    parent,
-                    [(arm(box), FC_WRITE_SINGLE, REG_ARM), (trigger(box), FC_WRITE_SINGLE, REG_TRIGGER)],
-                )
-                job["method"] = "FC06"
+            async with self._lock(parent):
+                sent = self.hass.loop.time()
+                await self._exchange(parent, [(arm(box), FC_WRITE_SINGLE, REG_ARM)])
+                waited = self.hass.loop.time() - sent
+                if job.get("cancel"):
+                    raise RadaError("afgebroken voordat Trigger verstuurd was")
+                if waited > ARM_WINDOW:
+                    raise RadaError(f"Arm pas na {waited:.0f} s bevestigd, Trigger daarom niet verstuurd")
+                try:
+                    await self._exchange(parent, [(trigger(box), FC_WRITE_SINGLE, REG_TRIGGER)])
+                except RadaTimeout:
+                    confirmed = False  # kan toch gestart zijn: blijven volgen
         except RadaError as err:
-            job.update(state=FAILED, info=f"start mislukt: {err}")
-            self._publish(dev_id)
+            if job["state"] != ABORTED:
+                job.update(state=FAILED, info=f"start mislukt: {err}")
+                self._publish(dev_id)
             raise HomeAssistantError(f"Box {box}: desinfectie niet gestart: {err}") from err
 
-        job.update(state=STARTED, info="gestart, wacht op mengkraan-status desinfectie")
-        _LOGGER.warning("Box %s: thermische desinfectie gestart vanuit HA", box)
+        if job["state"] == ABORTED:
+            return
+        info = "opdracht geaccepteerd, wacht op mengkraan-status desinfectie"
+        if not confirmed:
+            info = "Trigger niet bevestigd, kan toch gestart zijn; status wordt gecontroleerd"
+        job.update(state=STARTED, info=info)
+        _LOGGER.warning("Box %s: thermische desinfectie vanuit HA: %s", box, info)
         self._arm(dev_id)
         self._publish(dev_id)
+        # status 6 kan al binnen zijn terwijl HA nog op de bevestiging wachtte
+        if self.hub.devices[dev_id]["fields"].get("valve_status_code") == VALVE_DISINFECTION:
+            self._status(dev_id, VALVE_DISINFECTION)
 
     async def async_abort(self, dev_id: str, reason: str = "handmatig afgebroken") -> None:
-        """Altijd toegestaan, ook als de desinfectie niet vanuit HA gestart is."""
+        """Altijd toegestaan, ook als de desinfectie niet vanuit HA gestart is.
+
+        Wacht niet op andere opdrachten, en houdt een lopende start tegen zolang Trigger nog niet weg is.
+        """
         box, parent = self._box(dev_id)
+        current = self.jobs.get(dev_id)
+        if current and current["state"] == STARTING:
+            current["cancel"] = True
         try:
-            await self._request(parent, [(abort(box), FC_WRITE_SINGLE, None)])
+            await self._exchange(parent, [(abort(box), FC_WRITE_SINGLE, REG_ABORT)])
         except RadaError as err:
             raise HomeAssistantError(f"Box {box}: afbreken mislukt: {err}") from err
         job = self.jobs.setdefault(dev_id, {"box": box, "parent": parent, "start": None})
@@ -148,24 +168,31 @@ class DisinfectionManager:
         self._publish(dev_id)
 
     # ---------- pass-through ----------
+    def _lock(self, parent: str) -> asyncio.Lock:
+        return self._locks.setdefault(parent, asyncio.Lock())
+
     async def _request(self, parent: str, frames: list[tuple[bytes, int, int | None]]) -> list[Response]:
-        """Frames direct na elkaar versturen en op alle antwoorden wachten (één reeks tegelijk per UC100)."""
-        lock = self._locks.setdefault(parent, asyncio.Lock())
-        async with lock:
-            loop = self.hass.loop
-            waiting = [(frame[0], fc, address, loop.create_future()) for frame, fc, address in frames]
-            self._pending[parent] = list(waiting)
-            try:
-                for frame, *_ in frames:
-                    await self.hub.async_send_downlink(parent, PASSTHROUGH_PORT, frame)
-                async with asyncio.timeout(REQUEST_TIMEOUT):
-                    responses = [await fut for *_, fut in waiting]
-            except ConnectionError as err:
-                raise RadaError(f"downlink niet verstuurd ({err})") from err
-            except TimeoutError as err:
-                raise RadaError(f"geen antwoord binnen {REQUEST_TIMEOUT} s") from err
-            finally:
-                self._pending.pop(parent, None)
+        """Eén reeks tegelijk per UC100."""
+        async with self._lock(parent):
+            return await self._exchange(parent, frames)
+
+    async def _exchange(self, parent: str, frames: list[tuple[bytes, int, int | None]]) -> list[Response]:
+        """Frames direct na elkaar versturen en op alle antwoorden wachten."""
+        waiting = [(frame[0], fc, address, self.hass.loop.create_future()) for frame, fc, address in frames]
+        pending = self._pending.setdefault(parent, [])
+        pending.extend(waiting)
+        try:
+            for frame, *_ in frames:
+                await self.hub.async_send_downlink(parent, PASSTHROUGH_PORT, frame)
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                responses = [await fut for *_, fut in waiting]
+        except ConnectionError as err:
+            raise RadaError(f"downlink niet verstuurd ({err})") from err
+        except TimeoutError as err:
+            raise RadaTimeout(f"geen antwoord binnen {REQUEST_TIMEOUT} s") from err
+        finally:
+            for item in waiting:
+                pending.remove(item)
         for resp in responses:
             if resp.exception is not None:
                 text = MODBUS_ERRORS.get(resp.exception, "onbekend")

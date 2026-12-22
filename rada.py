@@ -16,7 +16,7 @@ PASSTHROUGH_PORT = 10
 REG_VALVE_STATUS = 4          # 6 = thermische desinfectie actief
 REG_DISINFECTION_LOG = 156    # 156-157 datum/tijd, 158 gebruiker, 159 resultaat (0 FAIL, 1 PASS)
 REG_ARM = 306                 # schrijf 0x6172
-REG_TRIGGER = 307             # schrijf 0x5452, binnen 10 s na Arm
+REG_TRIGGER = 307             # schrijf 0x5452, binnen 10 s na Arm, als aparte opdracht
 REG_ABORT = 308               # schrijven = afbreken
 
 ARM_VALUE = 0x6172
@@ -51,21 +51,7 @@ def write_single(slave: int, address: int, value: int) -> bytes:
     return _frame(struct.pack(">BBHH", slave, FC_WRITE_SINGLE, address, value & 0xFFFF))
 
 
-def write_multiple(slave: int, address: int, values: list[int]) -> bytes:
-    body = struct.pack(">BBHHB", slave, FC_WRITE_MULTIPLE, address, len(values), 2 * len(values))
-    body += b"".join(struct.pack(">H", v & 0xFFFF) for v in values)
-    return _frame(body)
-
-
 # ---------- thermische desinfectie ----------
-def arm_and_trigger(slave: int) -> bytes:
-    """Arm (306) en Trigger (307) in één schrijfopdracht: geen risico op de 10 s-grens via LoRa.
-
-    Niet in de gids beschreven; weigert de Rada dit (Modbus-fout), dan valt HA terug op arm() + trigger().
-    """
-    return write_multiple(slave, REG_ARM, [ARM_VALUE, TRIGGER_VALUE])
-
-
 def arm(slave: int) -> bytes:
     return write_single(slave, REG_ARM, ARM_VALUE)
 
